@@ -214,7 +214,11 @@ function liveClass(state) {
   return "badge live-open";
 }
 
+let lastRender = null;
+
 function renderResults(results, fetchedAt, failedCount) {
+  lastRender = { results, fetchedAt, failedCount };
+  const showAll = $("#show-all")?.checked;
   const rows = results.filter((item) => ["SIGNAL", "BLOCKED", "CONFIRMS"].includes(item.status));
   const agreements = annotateConfluence(rows);
   const body = $("#signals-body");
@@ -222,8 +226,10 @@ function renderResults(results, fetchedAt, failedCount) {
   body.replaceChildren();
   blockedBody.replaceChildren();
   rows.sort((a, b) => Date.parse(a.candleTime) - Date.parse(b.candleTime));
-  const active = rows.filter((item) => item.status !== "BLOCKED");
-  const blocked = rows.filter((item) => item.status === "BLOCKED");
+  // Default view: only Brahmos + S1 agreement rows (green A+ and amber S1 FILTERED).
+  const inView = (item) => showAll || Boolean(item.confluence);
+  const active = rows.filter((item) => item.status !== "BLOCKED" && inView(item));
+  const blocked = rows.filter((item) => item.status === "BLOCKED" && inView(item));
   for (const item of active) {
     const row = document.createElement("tr");
     if (item.confluence) row.classList.add("confluence-" + item.confluence);
@@ -295,12 +301,13 @@ function renderResults(results, fetchedAt, failedCount) {
   }).format(new Date(fetchedAt));
   $("#scan-caption").textContent = rows.length + " entry candidates · " + failedCount + " candles unavailable";
   $("#results-meta").textContent = active.length
-    ? active.length + " entries · " + agreements.confirmed + " confirmed Brahmos + S1 · " + agreements.filtered + " S1 filtered. Hover status for details."
+    ? (showAll ? "All signals · " : "Agreement only · ") + active.length + " entries · " + agreements.confirmed + " confirmed Brahmos + S1 · " + agreements.filtered + " S1 filtered. Hover status for details."
     : "No entry signals in the current session.";
   $("#empty-state").classList.toggle("hidden", active.length > 0);
   if (active.length === 0) {
-    $("#empty-state").querySelector("strong").textContent = "No Brahmos FINAL or S1 signals";
-    $("#empty-state").querySelector("p").textContent = "No confirmed entries passed the strategy conditions in this scan.";
+    $("#empty-state").querySelector("strong").textContent = showAll ? "No Brahmos FINAL or S1 signals" : "No Brahmos + S1 agreement yet";
+    $("#empty-state").querySelector("p").textContent = showAll ? "No confirmed entries passed the strategy conditions in this scan." :
+      "A row appears when a Brahmos signal and an S1 setup fire on the same stock, same side, same session. Turn on Show all signals to see every entry.";
   }
   $("#signals-table").classList.toggle("hidden", active.length === 0);
 }
@@ -446,6 +453,9 @@ function stopAutoScan() {
 }
 
 scanButton.addEventListener("click", scanNow);
+$("#show-all").addEventListener("change", () => {
+  if (lastRender) renderResults(lastRender.results, lastRender.fetchedAt, lastRender.failedCount);
+});
 $("#auto-scan").addEventListener("change", () => {
   if ($("#auto-scan").checked) {
     showToast("Auto scan is aligned to 5-minute candle closes.");

@@ -23,6 +23,11 @@ The **three required variables are UPSTOX_API_KEY, UPSTOX_API_SECRET, and UPSTOX
 
 Upstox official references: [token generation](https://upstox.com/developer/api-documentation/get-token/), [5-minute candles](https://upstox.com/developer/api-documentation/v3/get-intra-day-candle-data/), [historical candles](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/), [instrument master](https://upstox.com/developer/api-documentation/instruments/), [rate limits](https://upstox.com/developer/api-documentation/rate-limiting/).
 
+## What's new in v1.3
+
+- The signal board now shows **only Brahmos + S1 agreement rows** by default: green **★ A+ BRAHMOS + S1** and amber **⚠ S1 FILTERED** (both rows of each pair). The Blocked panel and the BUY/SELL/NET R cards follow the same view. Turn on **Show all signals** above the board to see every entry again.
+- An agreement row appears only once the S1 setup has fired, usually 0-15 minutes after the Brahmos signal.
+
 ## What's new in v1.2
 
 - **CURRENT** column: latest 5-minute close from the most recent scan (updates every auto scan).
