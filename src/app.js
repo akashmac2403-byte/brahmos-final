@@ -16,6 +16,8 @@ let autoTimer = null;
 let lastScanAt = 0;
 let historyLoadedAt = 0;
 let toastTimer = null;
+let lastRows = [];
+let latestQuotes = {};
 const IST = "Asia/Kolkata";
 
 function istDate(date = new Date()) {
@@ -157,8 +159,54 @@ function setCell(row, value, className = "") {
   return cell;
 }
 
+function beforeTen(item) {
+  const time = String(item.time || "");
+  return /^\d{2}:\d{2}$/.test(time) && time < "10:00";
+}
+
+function quoteTime(timestamp) {
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime()) ? "time unavailable" :
+    new Intl.DateTimeFormat("en-IN", { timeZone: IST, day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(date) + " IST";
+}
+
+async function refreshPrices(rows) {
+  const keys = [...new Set(rows.map((row) => row.instrumentKey).filter(Boolean))];
+  if (!keys.length) { $("#quote-note").textContent = "No pre-10:00 candidates to quote."; return; }
+  $("#quote-note").textContent = "Loading latest Upstox prices…";
+  try {
+    const response = await requestJSON("/api/quotes", {
+      method: "POST", body: JSON.stringify({ instrumentKeys: keys })
+    });
+    latestQuotes = response.quotes || {};
+    for (const row of rows) {
+      const quote = latestQuotes[row.instrumentKey];
+      const value = Number(quote?.lastPrice);
+      const valid = Number.isFinite(value) && value > 0 && Number.isFinite(row.entry) && row.entry > 0;
+      if (row.priceCell) {
+        row.priceCell.textContent = valid ? price(value) : "—";
+        row.priceCell.title = quote?.timestamp ? "Upstox quote: " + quoteTime(quote.timestamp) : "Quote unavailable";
+      }
+      if (row.moveCell) {
+        const pct = valid ? (value / row.entry - 1) * (row.side === "SELL" ? -100 : 100) : NaN;
+        row.moveCell.textContent = Number.isFinite(pct) ? (pct >= 0 ? "+" : "") + pct.toFixed(2) + "%" : "—";
+        row.moveCell.className = "numeric " + (Number.isFinite(pct) ? pct >= 0 ? "positive" : "negative" : "");
+        row.moveCell.title = row.status === "BLOCKED" ? "Hypothetical move only: entry was blocked; no trade was opened." :
+          "Price movement from signal entry, before charges; not booked P&L.";
+      }
+    }
+    const times = Object.values(latestQuotes).map((q) => Date.parse(q.timestamp)).filter(Number.isFinite);
+    const newest = times.length ? new Date(Math.max(...times)).toISOString() : null;
+    $("#quote-note").textContent = "Upstox last traded price" + (newest ? " · latest quote " + quoteTime(newest) : " · quote time unavailable") +
+      ". On holidays this may be the previous session. MOVE % is directional and hypothetical for BLOCKED rows; no fees or exit rules included.";
+  } catch (error) {
+    $("#quote-note").textContent = "Price unavailable: " + error.message + ". Signals remain visible; retry with Scan now.";
+  }
+}
+
 function renderResults(results, fetchedAt, failedCount) {
-  const rows = results.filter((item) => ["SIGNAL", "BLOCKED", "CONFIRMS"].includes(item.status));
+  const rows = results.filter((item) => ["SIGNAL", "BLOCKED", "CONFIRMS"].includes(item.status) && beforeTen(item));
+  lastRows = rows;
   const agreements = annotateConfluence(rows);
   const body = $("#signals-body");
   body.replaceChildren();
@@ -176,6 +224,8 @@ function renderResults(results, fetchedAt, failedCount) {
     setCell(row, item.setup);
     setCell(row, item.time);
     setCell(row, price(item.entry));
+    item.priceCell = setCell(row, "—", "numeric");
+    item.moveCell = setCell(row, "—", "numeric");
     setCell(row, price(item.stop));
     setCell(row, price(item.t1));
     setCell(row, price(item.t2));
@@ -184,7 +234,15 @@ function renderResults(results, fetchedAt, failedCount) {
       Number.isFinite(item.score) ? Math.round(item.score) + " / 100" : "—", "numeric");
     setCell(row, Number.isFinite(item.quantity) ? item.quantity : "—", "numeric");
     const statusCell = setCell(row, item.status, item.status === "SIGNAL" ? "badge badge-good" : "badge badge-muted");
-    if (item.reasons?.length) statusCell.title = item.reasons.join("; ");
+    if (item.reasons?.length) {
+      statusCell.title = item.reasons.join("; ");
+      if (item.status === "BLOCKED") {
+        const detail = document.createElement("small");
+        detail.className = "blocked-reason";
+        detail.textContent = item.reasons.join("; ");
+        statusCell.appendChild(detail);
+      }
+    }
     body.appendChild(row);
   }
   const buys = rows.filter((item) => item.side === "BUY" && item.status === "SIGNAL").length;
@@ -197,11 +255,11 @@ function renderResults(results, fetchedAt, failedCount) {
   $("#scan-caption").textContent = rows.length + " entry candidates · " + failedCount + " candles unavailable";
   $("#results-meta").textContent = rows.length
     ? rows.length + " candidates · " + agreements.confirmed + " confirmed Brahmos + S1 · " + agreements.filtered + " S1 filtered. Hover status for details."
-    : "No entry signals in the current session.";
+    : "No entry candidates before 10:00 AM IST in this session.";
   $("#empty-state").classList.toggle("hidden", rows.length > 0);
   if (rows.length === 0) {
-    $("#empty-state").querySelector("strong").textContent = "No Brahmos FINAL or S1 signals";
-    $("#empty-state").querySelector("p").textContent = "No confirmed entries passed the strategy conditions in this scan.";
+    $("#empty-state").querySelector("strong").textContent = "No candidates before 10:00 AM";
+    $("#empty-state").querySelector("p").textContent = "The board displays only signals from 09:15 through 09:59 IST.";
   }
   $("#signals-table").classList.toggle("hidden", rows.length === 0);
 }
@@ -298,7 +356,10 @@ async function scanNow() {
       }
     }
     const failedCount = response.failedCount || response.results.filter((row) => row.error).length;
+    const keyBySymbol = new Map(completed.map((row) => [row.symbol, row.instrumentKey]));
+    for (const item of evaluated) item.instrumentKey = keyBySymbol.get(item.symbol);
     renderResults(evaluated, response.fetchedAt, failedCount);
+    await refreshPrices(lastRows);
     setProgress(response.session ? "Last trading session " + response.session + " scanned from cached candles." :
       "Scan complete. Next scan after the next 5-minute close.", null);
     if (failedCount) showToast(failedCount + " symbols did not return candle data.", true);
