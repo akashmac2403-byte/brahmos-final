@@ -26,7 +26,8 @@ Upstox official references: [token generation](https://upstox.com/developer/api-
 ## What's new in v1.2
 
 - **CURRENT** column: latest 5-minute close from the most recent scan (updates every auto scan).
-- **% FROM ENTRY** and **P&L (R)**: direction-adjusted move from entry to current price. Green = profit, red = loss.
+- **% FROM ENTRY**: direction-adjusted move from entry to current price. Green = profit, red = loss.
+- **RESULT (R)**: booked R for closed trades (marked ✓, per plan: SL -1R, T1+BE +0.5R, Brahmos T2 +1.5R, S1 T2 +2R); for open trades, current price vs entry.
 - **LIVE** column tracks each entry from the candles after the signal: OPEN, T1 HIT · 50% BOOKED, T1 + BE EXIT, T2 HIT, SL HIT (Brahmos books 50% at T1 and moves the stop to entry; S1 holds full quantity to T2).
 - **NET R** card: closed trades at their exit R + open trades at current price (SIGNAL rows only).
 - **Blocked signals** now appear in their own panel with the block reason visible and an "IF TAKEN" outcome for review.

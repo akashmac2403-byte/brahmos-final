@@ -243,7 +243,10 @@ function renderResults(results, fetchedAt, failedCount) {
     setCell(row, price(item.t2));
     setCell(row, price(item.ltp), "numeric ltp");
     setCell(row, pct(item.pnlPct), tone(item.pnlPct));
-    setCell(row, signed(item.pnlR, "R"), tone(item.pnlR));
+    const closed = Number.isFinite(item.realizedR);
+    const rValue = closed ? item.realizedR : item.pnlR;
+    const rCell = setCell(row, signed(rValue, "R") + (closed ? " ✓" : ""), tone(rValue));
+    rCell.title = closed ? "Booked as per plan: " + signed(item.realizedR, "R") + ". Price now vs entry: " + signed(item.pnlR, "R") + "." : "Open: current price vs entry.";
     const live = setCell(row, item.liveState || "OPEN", liveClass(item.liveState || "OPEN"));
     live.title = item.strategy === "S1" ? "S1 plan: full quantity to T2." : "Brahmos plan: 50% at T1, stop to entry, rest at T2.";
     setCell(row, Number.isFinite(item.rvol) ? item.rvol.toFixed(2) + "x" : "—", "numeric");
