@@ -72,11 +72,18 @@ h2 { margin: 5px 0 0; font-size: 21px; letter-spacing: -.03em; }
 .empty-state strong { font-size: 13px; }
 .empty-state p { max-width: 430px; font-size: 11px; line-height: 1.6; color: var(--muted); margin: 7px 0 0; }
 .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; }
-table { border-collapse: collapse; width: 100%; min-width: 1040px; font-size: 11px; }
+table { border-collapse: collapse; width: 100%; min-width: 1210px; font-size: 11px; }
 thead { background: #17241e; }
 th { text-align: left; padding: 12px 13px; color: #81968a; font-size: 8px; letter-spacing: .11em; }
 td { border-top: 1px solid #203027; padding: 13px; white-space: nowrap; }
 tbody tr:hover { background: #14221a; }
+tbody tr.confluence-confirmed td { background: #153528; border-top-color: #3e9b6a; }
+tbody tr.confluence-confirmed td:first-child { box-shadow: inset 4px 0 #52e7a1; }
+tbody tr.confluence-filtered td { background: #272316; border-top-color: #67542e; }
+tbody tr.confluence-filtered td:first-child { box-shadow: inset 3px 0 #a98b4d; }
+td.agreement { font-size: 10px; font-weight: 900; letter-spacing: .02em; }
+td.agreement-confirmed { color: #71f3ae; text-shadow: 0 0 12px #52e7a155; }
+td.agreement-filtered { color: #d9b777; }
 td.symbol { font-weight: 800; color: #eaf2ed; }
 td.side { font-weight: 900; }
 td.numeric { font-variant-numeric: tabular-nums; }

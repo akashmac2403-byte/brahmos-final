@@ -1,5 +1,6 @@
 import { evaluateBrahmos } from "./strategy.js";
 import { evaluateS1, applyDayLimits } from "./s1.js";
+import { annotateConfluence } from "./confluence.js";
 import { clearAll, getAllHistory, saveHistoryBatch } from "./store.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -158,15 +159,20 @@ function setCell(row, value, className = "") {
 
 function renderResults(results, fetchedAt, failedCount) {
   const rows = results.filter((item) => ["SIGNAL", "BLOCKED", "CONFIRMS"].includes(item.status));
+  const agreements = annotateConfluence(rows);
   const body = $("#signals-body");
   body.replaceChildren();
   rows.sort((a, b) => Date.parse(a.candleTime) - Date.parse(b.candleTime));
   for (const item of rows) {
     const row = document.createElement("tr");
+    if (item.confluence) row.classList.add("confluence-" + item.confluence);
     const sideClass = item.side === "BUY" ? "positive" : "negative";
     setCell(row, item.side, "side " + sideClass);
     setCell(row, item.symbol, "symbol");
     setCell(row, item.strategy || "BRAHMOS");
+    const agreement = setCell(row, item.confluence === "confirmed" ? "★ BRAHMOS + S1" :
+      item.confluence === "filtered" ? "S1 FILTERED" : "—", item.confluence ? "agreement agreement-" + item.confluence : "");
+    if (item.confluence === "filtered") agreement.title = "Both setups fired, but S1 did not pass its filters or day limit.";
     setCell(row, item.setup);
     setCell(row, item.time);
     setCell(row, price(item.entry));
@@ -190,7 +196,7 @@ function renderResults(results, fetchedAt, failedCount) {
   }).format(new Date(fetchedAt));
   $("#scan-caption").textContent = rows.length + " entry candidates · " + failedCount + " candles unavailable";
   $("#results-meta").textContent = rows.length
-    ? rows.length + " candidates. Hover status for filter or confirmation details."
+    ? rows.length + " candidates · " + agreements.confirmed + " confirmed Brahmos + S1 · " + agreements.filtered + " S1 filtered. Hover status for details."
     : "No entry signals in the current session.";
   $("#empty-state").classList.toggle("hidden", rows.length > 0);
   if (rows.length === 0) {

@@ -19,6 +19,7 @@ const assets = new Map([
   ["/src/app.js", ["src/app.js", "text/javascript; charset=utf-8"]],
   ["/src/strategy.js", ["src/strategy.js", "text/javascript; charset=utf-8"]],
   ["/src/s1.js", ["src/s1.js", "text/javascript; charset=utf-8"]],
+  ["/src/confluence.js", ["src/confluence.js", "text/javascript; charset=utf-8"]],
   ["/src/store.js", ["src/store.js", "text/javascript; charset=utf-8"]],
   ["/src/style.css", ["src/style.css", "text/css; charset=utf-8"]]
 ]);
