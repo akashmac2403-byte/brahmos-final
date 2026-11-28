@@ -286,7 +286,10 @@ async function scanNow() {
         cache.fiveMinute = updatedFiveMinute;
         await saveHistoryBatch([cache]);
       }
-      if (index % 20 === 0) setProgress("Evaluating signals: " + (index + 1) + " / " + completed.length, 10 + 88 * (index + 1) / completed.length);
+      if (index % 2 === 0) {
+        setProgress("Evaluating signals: " + (index + 1) + " / " + completed.length, 10 + 88 * (index + 1) / completed.length);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
     }
     const failedCount = response.failedCount || response.results.filter((row) => row.error).length;
     renderResults(evaluated, response.fetchedAt, failedCount);

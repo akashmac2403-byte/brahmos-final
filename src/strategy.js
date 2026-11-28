@@ -132,18 +132,26 @@ function rsi(values, length) {
   });
 }
 
+const dateCache = new Map();
+const minuteCache = new Map();
 function barDate(timestamp) {
-  return new Intl.DateTimeFormat("en-CA", {
+  if (dateCache.has(timestamp)) return dateCache.get(timestamp);
+  const value = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit"
   }).format(new Date(timestamp));
+  dateCache.set(timestamp, value);
+  return value;
 }
 
 function minutesFromOpen(timestamp) {
+  if (minuteCache.has(timestamp)) return minuteCache.get(timestamp);
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hourCycle: "h23"
   }).formatToParts(new Date(timestamp));
   const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  return Number(values.hour) * 60 + Number(values.minute) - 555;
+  const value = Number(values.hour) * 60 + Number(values.minute) - 555;
+  minuteCache.set(timestamp, value);
+  return value;
 }
 
 function dailyContext(dailyBars, config, today) {
@@ -346,28 +354,32 @@ function intradayIndicators(bars) {
   return { ema20, atr, strength, obv, obvEma, vwap };
 }
 
-function rvolForBar(bars, index, day, minuteOffset, config) {
-  const slot = Math.floor(minuteOffset / 5);
-  const dayVolumes = new Map();
-  const sessions = new Set();
+function makeRvolLookup(bars, day, config) {
+  const slots = new Map();
   for (const bar of bars) {
     const barDay = barDate(bar.t);
     if (barDay >= day) continue;
     const offset = minutesFromOpen(bar.t);
     if (offset < 0 || offset >= 375) continue;
     const barSlot = Math.floor(offset / 5);
-    if (barSlot !== slot) continue;
-    if (!dayVolumes.has(barDay)) dayVolumes.set(barDay, 0);
-    dayVolumes.set(barDay, dayVolumes.get(barDay) + bar.v);
-    sessions.add(barDay);
+    if (!slots.has(barSlot)) slots.set(barSlot, new Map());
+    const sessions = slots.get(barSlot);
+    sessions.set(barDay, (sessions.get(barDay) || 0) + bar.v);
   }
-  const recentSessions = [...sessions].sort().slice(-config.sessLookback);
-  const sameSlot = recentSessions.map((session) => dayVolumes.get(session)).filter((value) => value > 0);
-  const currentVolume = bars[index].v;
-  if (sameSlot.length >= 5) return { value: mean(sameSlot) > 0 ? currentVolume / mean(sameSlot) : NaN, sameSlot: true };
-  const recent = bars.slice(Math.max(0, index - config.volumeLookback), index).map((bar) => bar.v).filter((v) => v > 0);
-  const average = mean(recent);
-  return { value: average > 0 ? currentVolume / average : NaN, sameSlot: false };
+  const slotAverages = new Map();
+  for (const [slot, sessions] of slots) {
+    const recent = [...sessions.keys()].sort().slice(-config.sessLookback)
+      .map((session) => sessions.get(session)).filter((value) => value > 0);
+    if (recent.length >= 5) slotAverages.set(slot, mean(recent));
+  }
+  return (index, minuteOffset) => {
+    const average = slotAverages.get(Math.floor(minuteOffset / 5));
+    const currentVolume = bars[index].v;
+    if (average > 0) return { value: currentVolume / average, sameSlot: true };
+    const recent = bars.slice(Math.max(0, index - config.volumeLookback), index).map((bar) => bar.v).filter((v) => v > 0);
+    const fallback = mean(recent);
+    return { value: fallback > 0 ? currentVolume / fallback : NaN, sameSlot: false };
+  };
 }
 
 function percent(value, base) {
@@ -397,6 +409,7 @@ export function evaluateBrahmos({
   const todayBars = allBars.filter((bar) => barDate(bar.t) === today && isCompleted(bar, now));
   if (!todayBars.length) return [{ symbol, status: "WAITING", detail: "No completed 5-minute candle yet for today." }];
   const indicators = intradayIndicators(allBars);
+  const rvolForBar = makeRvolLookup(allBars, today, config);
   const bench = uniqueBars(benchmarkBars || []);
   const todayBenchmark = bench.filter((bar) => barDate(bar.t) === today && isCompleted(bar, now));
   const niftyOpen = todayBenchmark[0]?.o;
@@ -497,7 +510,7 @@ export function evaluateBrahmos({
       config.confirmationMode === "Volume break" ? volumeSell :
       config.confirmationMode === "Trend + volume" ? trendSell && volumeReady :
       trendSell || momentumSell || volumeSell;
-    const rvolInfo = rvolForBar(allBars, i, today, offset, config);
+    const rvolInfo = rvolForBar(i, offset);
     const rvol = rvolInfo.value;
     const rvolPts = Number.isFinite(rvol) ? Math.min(rvol / 3, 1) * 30 : 0;
     const obvBull = i >= config.obvLookback && indicators.obv[i] > indicators.obv[i - config.obvLookback] &&

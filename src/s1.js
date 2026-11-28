@@ -1,9 +1,17 @@
 const DAY = 5 * 60 * 1000;
-const dateKey = (t) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(t));
+const dateCache = new Map();
+const offsetCache = new Map();
+const dateKey = (t) => {
+  if (!dateCache.has(t)) dateCache.set(t, new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(t)));
+  return dateCache.get(t);
+};
 const offset = (t) => {
+  if (offsetCache.has(t)) return offsetCache.get(t);
   const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(t));
   const v = Object.fromEntries(parts.map((p) => [p.type, p.value]));
-  return Number(v.hour) * 60 + Number(v.minute) - 555;
+  const value = Number(v.hour) * 60 + Number(v.minute) - 555;
+  offsetCache.set(t, value);
+  return value;
 };
 const clock = (t) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(t));
 function merge(first, second) {
