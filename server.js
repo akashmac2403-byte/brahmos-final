@@ -6,13 +6,12 @@ import authStatus from "./api/auth-status.js";
 import universe from "./api/universe.js";
 import history from "./api/history.js";
 import intraday from "./api/intraday.js";
-import quotes from "./api/quotes.js";
 import { startLogin, finishLogin, logout } from "./lib/oauth.js";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const routes = new Map([
   ["/api/auth-status", authStatus], ["/api/universe", universe],
-  ["/api/history", history], ["/api/intraday", intraday], ["/api/quotes", quotes]
+  ["/api/history", history], ["/api/intraday", intraday]
 ]);
 const assets = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],

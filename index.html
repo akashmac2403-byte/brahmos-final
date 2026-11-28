@@ -42,6 +42,7 @@
           <article class="summary-card"><span>LAST SCAN</span><strong id="last-scan">—</strong><small id="scan-caption">Waiting to scan</small></article>
           <article class="summary-card"><span>BUY SIGNALS</span><strong id="buy-count" class="positive">0</strong><small>Confirmed entry conditions</small></article>
           <article class="summary-card"><span>SELL SIGNALS</span><strong id="sell-count" class="negative">0</strong><small>Confirmed entry conditions</small></article>
+          <article class="summary-card"><span>NET R (SIGNALS)</span><strong id="net-r">—</strong><small id="net-caption">Closed + open at current price</small></article>
         </div>
 
         <section class="controls">
@@ -58,7 +59,7 @@
 
         <section class="results-section">
           <div class="section-title">
-            <div><div id="session-label" class="eyebrow">LATEST TRADING SESSION</div><h2>Signal board · before 10:00 AM IST</h2></div>
+            <div><div id="session-label" class="eyebrow">LATEST TRADING SESSION</div><h2>Signal board</h2></div>
             <span id="results-meta" class="muted">No scan yet</span>
           </div>
           <div id="empty-state" class="empty-state">
@@ -68,17 +69,31 @@
           </div>
           <div class="table-wrap">
             <table id="signals-table" class="hidden">
-              <thead><tr><th>SIDE</th><th>SYMBOL</th><th>STRATEGY</th><th>AGREEMENT</th><th>SETUP</th><th>TIME</th><th>ENTRY</th><th>CURRENT PRICE</th><th>MOVE %</th><th>STOP</th><th>T1</th><th>T2</th><th>RVOL</th><th>SCORE / STARS</th><th>QTY</th><th>STATUS</th></tr></thead>
+              <thead><tr><th>SIDE</th><th>SYMBOL</th><th>STRATEGY</th><th>AGREEMENT</th><th>SETUP</th><th>TIME</th><th>ENTRY</th><th>STOP</th><th>T1</th><th>T2</th><th>CURRENT</th><th>% FROM ENTRY</th><th>P&amp;L (R)</th><th>LIVE</th><th>RVOL</th><th>SCORE / STARS</th><th>QTY</th><th>STATUS</th></tr></thead>
               <tbody id="signals-body"></tbody>
             </table>
           </div>
-          <p id="quote-note" class="muted quote-note">Price appears after the scan; market-closed quotes may be from the last session.</p>
+        </section>
+
+        <section class="results-section blocked-section">
+          <div class="section-title">
+            <div><div class="eyebrow">FILTERED OUT · NOT TRADED</div><h2>Blocked signals</h2></div>
+            <span id="blocked-meta" class="muted">No scan yet</span>
+          </div>
+          <div id="blocked-empty" class="empty-state small-empty"><strong>No blocked setups</strong></div>
+          <div class="table-wrap">
+            <table id="blocked-table" class="hidden">
+              <thead><tr><th>SIDE</th><th>SYMBOL</th><th>STRATEGY</th><th>SETUP</th><th>TIME</th><th>ENTRY</th><th>STOP</th><th>CURRENT</th><th>% FROM ENTRY</th><th>IF TAKEN</th><th>SCORE / STARS</th><th>WHY BLOCKED</th></tr></thead>
+              <tbody id="blocked-body"></tbody>
+            </table>
+          </div>
         </section>
 
         <details class="settings">
           <summary>Scanner settings and data notes</summary>
           <div class="settings-body">
             <p>Entries follow the latest attached Brahmos FINAL Pine defaults: Brahmos opening setup and confirmation, plus independent S1 master-volume breakout, next-bar structure, trigger and backtested filters. Both share the 3-trade / 2-stop daily limits. Quantity uses ₹1,000 risk per trade.</p>
+            <p>CURRENT is the latest 5-minute close from the most recent scan; % FROM ENTRY and P&amp;L (R) are direction-adjusted (green = in profit, red = in loss). LIVE follows the plan from the candles after the signal: Brahmos books 50% at T1 then moves the stop to entry; S1 holds full quantity to T2. A+ and caution tags come from a 50-session backtest of this same engine and are guidance, not guarantees.</p>
             <p>PRIME and RES markers are excluded from the entry board: PRIME is a runner confirmation and RES is a watch marker in the source indicator.</p>
             <button id="clear-cache" class="button button-quiet">Clear local candle cache</button>
           </div>

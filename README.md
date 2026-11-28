@@ -23,6 +23,15 @@ The **three required variables are UPSTOX_API_KEY, UPSTOX_API_SECRET, and UPSTOX
 
 Upstox official references: [token generation](https://upstox.com/developer/api-documentation/get-token/), [5-minute candles](https://upstox.com/developer/api-documentation/v3/get-intra-day-candle-data/), [historical candles](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/), [instrument master](https://upstox.com/developer/api-documentation/instruments/), [rate limits](https://upstox.com/developer/api-documentation/rate-limiting/).
 
+## What's new in v1.2
+
+- **CURRENT** column: latest 5-minute close from the most recent scan (updates every auto scan).
+- **% FROM ENTRY** and **P&L (R)**: direction-adjusted move from entry to current price. Green = profit, red = loss.
+- **LIVE** column tracks each entry from the candles after the signal: OPEN, T1 HIT · 50% BOOKED, T1 + BE EXIT, T2 HIT, SL HIT (Brahmos books 50% at T1 and moves the stop to entry; S1 holds full quantity to T2).
+- **NET R** card: closed trades at their exit R + open trades at current price (SIGNAL rows only).
+- **Blocked signals** now appear in their own panel with the block reason visible and an "IF TAKEN" outcome for review.
+- Agreement tags from the 50-session backtest of this same engine: **★ A+ BRAHMOS + S1** (77.5% T1 hit, 65% T2 hit, 40 trades) and **⚠ S1 FILTERED** (51% T1 hit, 55 trades). Small samples; guidance only.
+
 ## Scan behavior
 
 - Active NSE F&O equity stocks come from Upstox's current instrument file. The count is shown in the app.
@@ -30,8 +39,6 @@ Upstox official references: [token generation](https://upstox.com/developer/api-
 - Signal evaluation runs in small browser batches so the page remains responsive while processing all F&O stocks. The same-time-slot volume baseline is prepared once per stock instead of recalculated for every candle.
 - Brahmos BUY/SELL follows the opening setup, trend and volume confirmation, same-slot RVOL, score and time/gap/NIFTY/risk filters. S1 independently follows starred volume breakout, next-candle inside/HH/LL structure, trigger/stop, time/gap/NIFTY/relative-strength filters. The board shows strategy, levels and quantity for ₹1,000 risk.
 - The Agreement column highlights same-stock, same-direction, same-session Brahmos + S1 entries in green only when both pass. If Brahmos passes but the S1 setup is blocked, both rows are amber and labelled **S1 FILTERED**; this is not a confirmed confluence or a second trade. Opposite-direction signals are never paired.
-- The signal board shows only candidates stamped before 10:00 AM IST (09:59 and earlier). Strategy day limits are still evaluated against the full session. CURRENT PRICE requests one Upstox full-quote snapshot for the visible NSE equity keys. Quote timestamp is displayed under the table; on holidays it can reflect the previous trading session. MOVE % is `(current - entry) / entry × 100` for BUY and `(entry - current) / entry × 100` for SELL. This is price movement from the signal level, not realized P&L. BLOCKED rows show hypothetical movement only.
-- When the Upstox token expires, the app offers **Reconnect Upstox**. It still displays the cached last-session 5-minute candle close with a `†` marker and calculates movement from that close. The note below the board explicitly says this is not the current quote. Reconnect to retrieve current Upstox quotes; historical signal entries remain available from cache.
 - The Pine default shared daily limits are 3 entries or 2 stopped trades per stock. S1 confirming an active same-side Brahmos position is shown as confirmation without another entry. Brahmos books 50% at T1; S1 holds full quantity to T2 by default. The scanner does not track broker positions or place orders.
 - Auto scan runs while the browser tab remains open. After a full history download it uses 10-minute scans for 30 minutes, then scans every 5 minutes to manage Upstox's 2,000 standard API requests per 30 minutes. Signals during warmup can appear up to 10 minutes late.
 - The all-time S1 breakout uses Upstox daily candles from January 2000 onward; earlier exchange history may not be represented.

@@ -16,9 +16,6 @@ let autoTimer = null;
 let lastScanAt = 0;
 let historyLoadedAt = 0;
 let toastTimer = null;
-let lastRows = [];
-let latestQuotes = {};
-let fallbackPrices = new Map();
 const IST = "Asia/Kolkata";
 
 function istDate(date = new Date()) {
@@ -160,135 +157,149 @@ function setCell(row, value, className = "") {
   return cell;
 }
 
-function beforeTen(item) {
-  const time = String(item.time || "");
-  return /^\d{2}:\d{2}$/.test(time) && time < "10:00";
-}
-
-function quoteTime(timestamp) {
-  if (!timestamp) return "time unavailable";
-  const date = new Date(timestamp);
-  return Number.isNaN(date.getTime()) ? "time unavailable" :
-    new Intl.DateTimeFormat("en-IN", { timeZone: IST, day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(date) + " IST";
-}
-
-function setPriceCells(row, value, timestamp, fallback = false) {
-  const valid = Number.isFinite(value) && value > 0 && Number.isFinite(row.entry) && row.entry > 0;
-  row.priceCell.textContent = valid ? price(value) + (fallback ? " †" : "") : "—";
-  row.priceCell.title = valid ? (fallback ? "Cached session close: " : "Upstox quote: ") + quoteTime(timestamp) : "Price unavailable";
-  const pct = valid ? (value / row.entry - 1) * (row.side === "SELL" ? -100 : 100) : NaN;
-  row.moveCell.textContent = Number.isFinite(pct) ? (pct >= 0 ? "+" : "") + pct.toFixed(2) + "%" : "—";
-  row.moveCell.className = "numeric " + (Number.isFinite(pct) ? pct >= 0 ? "positive" : "negative" : "");
-  row.moveCell.title = (fallback ? "Based on cached session close. " : "Based on Upstox last traded price. ") +
-    (row.status === "BLOCKED" ? "Hypothetical only: entry blocked." : "Movement from entry before charges, not booked P&L.");
-}
-
-function showFallback(rows) {
-  let count = 0;
-  for (const row of rows) {
-    const bar = fallbackPrices.get(row.instrumentKey);
-    if (bar) { setPriceCells(row, bar.c, bar.t, true); count++; }
+// Live reference tracking from the candles after the signal candle (not broker positions).
+// Brahmos: 50% at T1, rest at T2, stop moves to entry after T1. S1: full quantity to T2.
+function tradeState(item, bars) {
+  const dir = item.side === "BUY" ? 1 : -1;
+  const entry = item.entry;
+  const risk = Math.abs(entry - item.stop);
+  const start = Date.parse(item.candleTime);
+  const out = { liveState: "OPEN", realizedR: null, pnlPct: NaN, pnlR: NaN };
+  if (!(risk > 0) || !Number.isFinite(entry)) return out;
+  if (Number.isFinite(item.ltp)) {
+    out.pnlPct = dir * (item.ltp / entry - 1) * 100;
+    out.pnlR = dir * (item.ltp - entry) / risk;
   }
-  return count;
+  const isS1 = item.strategy === "S1";
+  let t1Hit = false;
+  for (const bar of bars) {
+    if (Date.parse(bar.t) <= start) continue;
+    const stop = t1Hit && !isS1 ? entry : item.stop;
+    const stopHit = dir === 1 ? bar.l <= stop : bar.h >= stop;
+    if (stopHit) {
+      if (t1Hit && !isS1) { out.liveState = "T1 + BE EXIT"; out.realizedR = 0.5; }
+      else { out.liveState = "SL HIT"; out.realizedR = -1; }
+      return out;
+    }
+    if (!t1Hit && (dir === 1 ? bar.h >= item.t1 : bar.l <= item.t1)) {
+      t1Hit = true;
+      out.liveState = isS1 ? "T1 PASSED · HOLD" : "T1 HIT · 50% BOOKED";
+    }
+    if (dir === 1 ? bar.h >= item.t2 : bar.l <= item.t2) {
+      out.liveState = "T2 HIT";
+      out.realizedR = isS1 ? 2 : 1.5;
+      return out;
+    }
+  }
+  return out;
 }
 
-async function refreshPrices(rows) {
-  const keys = [...new Set(rows.map((row) => row.instrumentKey).filter(Boolean))];
-  if (!keys.length) { $("#quote-note").textContent = "No pre-10:00 candidates to quote."; return; }
-  $("#quote-note").textContent = "Loading latest Upstox prices…";
-  try {
-    const response = await requestJSON("/api/quotes", {
-      method: "POST", body: JSON.stringify({ instrumentKeys: keys })
-    });
-    latestQuotes = response.quotes || {};
-    for (const row of rows) {
-      const quote = latestQuotes[row.instrumentKey];
-      const value = Number(quote?.lastPrice);
-      if (Number.isFinite(value) && value > 0) setPriceCells(row, value, quote.timestamp);
-      else {
-        const bar = fallbackPrices.get(row.instrumentKey);
-        if (bar) setPriceCells(row, bar.c, bar.t, true);
-      }
-    }
-    const times = Object.values(latestQuotes).map((q) => Date.parse(q.timestamp)).filter(Number.isFinite);
-    const newest = times.length ? new Date(Math.max(...times)).toISOString() : null;
-    const missing = rows.filter((row) => !latestQuotes[row.instrumentKey]);
-    $("#quote-note").textContent = "Upstox last traded price" + (newest ? " · latest quote " + quoteTime(newest) : " · quote time unavailable") +
-      (missing.length ? " · † cached session close for " + missing.length + " missing quotes." : ".") +
-      " On holidays prices may be from the previous session. MOVE % is hypothetical for BLOCKED rows; no fees or exit rules included.";
-  } catch (error) {
-    const count = showFallback(rows);
-    const expired = error.code === "UPSTOX_TOKEN_EXPIRED" || error.code === "UPSTOX_LOGIN_REQUIRED" || /invalid token/i.test(error.message);
-    if (expired) {
-      stopAutoScan();
-      $("#connect-upstox").classList.remove("hidden");
-      $("#connect-upstox").textContent = "Reconnect Upstox";
-      $("#disconnect-upstox").classList.add("hidden");
-    }
-    $("#quote-note").textContent = (expired ? "Upstox token invalid or expired. Click Reconnect Upstox for the latest price. " :
-      "Quote unavailable: " + error.message + ". ") +
-      (count ? "† Showing cached last-session candle close (" + count + " stocks), not current price; MOVE % is based on that close." : "No cached session close available.");
-  }
+function pct(value) {
+  if (!Number.isFinite(value)) return "—";
+  return (value > 0 ? "+" : "") + value.toFixed(2) + "%";
+}
+
+function signed(value, suffix) {
+  if (!Number.isFinite(value)) return "—";
+  return (value > 0 ? "+" : "") + value.toFixed(2) + suffix;
+}
+
+function tone(value) {
+  return !Number.isFinite(value) || Math.abs(value) < 1e-9 ? "numeric" : value > 0 ? "numeric pnl-up" : "numeric pnl-down";
+}
+
+function liveClass(state) {
+  if (state === "T2 HIT" || state === "T1 + BE EXIT" || state.startsWith("T1")) return "badge live-good";
+  if (state === "SL HIT") return "badge live-bad";
+  return "badge live-open";
 }
 
 function renderResults(results, fetchedAt, failedCount) {
-  const rows = results.filter((item) => ["SIGNAL", "BLOCKED", "CONFIRMS"].includes(item.status) && beforeTen(item));
-  lastRows = rows;
+  const rows = results.filter((item) => ["SIGNAL", "BLOCKED", "CONFIRMS"].includes(item.status));
   const agreements = annotateConfluence(rows);
   const body = $("#signals-body");
+  const blockedBody = $("#blocked-body");
   body.replaceChildren();
+  blockedBody.replaceChildren();
   rows.sort((a, b) => Date.parse(a.candleTime) - Date.parse(b.candleTime));
-  for (const item of rows) {
+  const active = rows.filter((item) => item.status !== "BLOCKED");
+  const blocked = rows.filter((item) => item.status === "BLOCKED");
+  for (const item of active) {
     const row = document.createElement("tr");
     if (item.confluence) row.classList.add("confluence-" + item.confluence);
     const sideClass = item.side === "BUY" ? "positive" : "negative";
     setCell(row, item.side, "side " + sideClass);
     setCell(row, item.symbol, "symbol");
     setCell(row, item.strategy || "BRAHMOS");
-    const agreement = setCell(row, item.confluence === "confirmed" ? "★ BRAHMOS + S1" :
-      item.confluence === "filtered" ? "S1 FILTERED" : "—", item.confluence ? "agreement agreement-" + item.confluence : "");
-    if (item.confluence === "filtered") agreement.title = "Both setups fired, but S1 did not pass its filters or day limit.";
+    const agreement = setCell(row, item.confluence === "confirmed" ? "★ A+ BRAHMOS + S1" :
+      item.confluence === "filtered" ? "⚠ S1 FILTERED" : "—", item.confluence ? "agreement agreement-" + item.confluence : "");
+    if (item.confluence === "confirmed") agreement.title = "Backtest (206 stocks, 50 sessions): Brahmos + S1 same side = 77.5% T1 hit, 65% T2 hit. Hold the runner to T2.";
+    if (item.confluence === "filtered") agreement.title = "Backtest: Brahmos with a filtered S1 = 51% T1 hit. Caution: smaller size or book fully at T1.";
     setCell(row, item.setup);
     setCell(row, item.time);
     setCell(row, price(item.entry));
-    item.priceCell = setCell(row, "—", "numeric");
-    item.moveCell = setCell(row, "—", "numeric");
     setCell(row, price(item.stop));
     setCell(row, price(item.t1));
     setCell(row, price(item.t2));
+    setCell(row, price(item.ltp), "numeric ltp");
+    setCell(row, pct(item.pnlPct), tone(item.pnlPct));
+    setCell(row, signed(item.pnlR, "R"), tone(item.pnlR));
+    const live = setCell(row, item.liveState || "OPEN", liveClass(item.liveState || "OPEN"));
+    live.title = item.strategy === "S1" ? "S1 plan: full quantity to T2." : "Brahmos plan: 50% at T1, stop to entry, rest at T2.";
     setCell(row, Number.isFinite(item.rvol) ? item.rvol.toFixed(2) + "x" : "—", "numeric");
     setCell(row, item.strategy === "S1" ? (item.stars + " ★") :
       Number.isFinite(item.score) ? Math.round(item.score) + " / 100" : "—", "numeric");
-    setCell(row, Number.isFinite(item.quantity) ? item.quantity : "—", "numeric");
+    setCell(row, item.status === "CONFIRMS" ? "no add" : Number.isFinite(item.quantity) ? item.quantity : "—", "numeric");
     const statusCell = setCell(row, item.status, item.status === "SIGNAL" ? "badge badge-good" : "badge badge-muted");
-    if (item.reasons?.length) {
-      statusCell.title = item.reasons.join("; ");
-      if (item.status === "BLOCKED") {
-        const detail = document.createElement("small");
-        detail.className = "blocked-reason";
-        detail.textContent = item.reasons.join("; ");
-        statusCell.appendChild(detail);
-      }
-    }
+    if (item.reasons?.length) statusCell.title = item.reasons.join("; ");
     body.appendChild(row);
   }
-  const buys = rows.filter((item) => item.side === "BUY" && item.status === "SIGNAL").length;
-  const sells = rows.filter((item) => item.side === "SELL" && item.status === "SIGNAL").length;
+  for (const item of blocked) {
+    const row = document.createElement("tr");
+    if (item.confluence) row.classList.add("confluence-" + item.confluence);
+    setCell(row, item.side, "side " + (item.side === "BUY" ? "positive" : "negative"));
+    setCell(row, item.symbol, "symbol");
+    setCell(row, item.strategy || "BRAHMOS");
+    setCell(row, item.setup);
+    setCell(row, item.time);
+    setCell(row, price(item.entry));
+    setCell(row, price(item.stop));
+    setCell(row, price(item.ltp), "numeric ltp");
+    setCell(row, pct(item.pnlPct), tone(item.pnlPct));
+    const whatIf = setCell(row, item.liveState || "OPEN", liveClass(item.liveState || "OPEN"));
+    whatIf.title = "What would have happened if taken (reference only).";
+    setCell(row, item.strategy === "S1" ? (item.stars + " ★") :
+      Number.isFinite(item.score) ? Math.round(item.score) + " / 100" : "—", "numeric");
+    setCell(row, (item.reasons || []).join("; ") || "—", "reason");
+    blockedBody.appendChild(row);
+  }
+  const closedR = active.filter((item) => item.status === "SIGNAL" && Number.isFinite(item.realizedR));
+  const openR = active.filter((item) => item.status === "SIGNAL" && item.realizedR == null && Number.isFinite(item.pnlR));
+  const netR = closedR.reduce((sum, item) => sum + item.realizedR, 0) + openR.reduce((sum, item) => sum + item.pnlR, 0);
+  const netEl = $("#net-r");
+  netEl.textContent = (active.length ? signed(netR, "R") : "—");
+  netEl.className = active.length ? (netR >= 0 ? "positive" : "negative") : "";
+  $("#net-caption").textContent = closedR.length + " closed · " + openR.length + " open (at current price)";
+  $("#blocked-meta").textContent = blocked.length ? blocked.length + " blocked setups · hover a row for detail" : "No blocked setups in this scan.";
+  $("#blocked-table").classList.toggle("hidden", blocked.length === 0);
+  $("#blocked-empty").classList.toggle("hidden", blocked.length > 0);
+  const buys = active.filter((item) => item.side === "BUY" && item.status === "SIGNAL").length;
+  const sells = active.filter((item) => item.side === "SELL" && item.status === "SIGNAL").length;
   $("#buy-count").textContent = buys;
   $("#sell-count").textContent = sells;
   $("#last-scan").textContent = new Intl.DateTimeFormat("en-IN", {
     hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: IST
   }).format(new Date(fetchedAt));
   $("#scan-caption").textContent = rows.length + " entry candidates · " + failedCount + " candles unavailable";
-  $("#results-meta").textContent = rows.length
-    ? rows.length + " candidates · " + agreements.confirmed + " confirmed Brahmos + S1 · " + agreements.filtered + " S1 filtered. Hover status for details."
-    : "No entry candidates before 10:00 AM IST in this session.";
-  $("#empty-state").classList.toggle("hidden", rows.length > 0);
-  if (rows.length === 0) {
-    $("#empty-state").querySelector("strong").textContent = "No candidates before 10:00 AM";
-    $("#empty-state").querySelector("p").textContent = "The board displays only signals from 09:15 through 09:59 IST.";
+  $("#results-meta").textContent = active.length
+    ? active.length + " entries · " + agreements.confirmed + " confirmed Brahmos + S1 · " + agreements.filtered + " S1 filtered. Hover status for details."
+    : "No entry signals in the current session.";
+  $("#empty-state").classList.toggle("hidden", active.length > 0);
+  if (active.length === 0) {
+    $("#empty-state").querySelector("strong").textContent = "No Brahmos FINAL or S1 signals";
+    $("#empty-state").querySelector("p").textContent = "No confirmed entries passed the strategy conditions in this scan.";
   }
-  $("#signals-table").classList.toggle("hidden", rows.length === 0);
+  $("#signals-table").classList.toggle("hidden", active.length === 0);
 }
 
 function historicalResponse(cacheByKey) {
@@ -372,7 +383,15 @@ async function scanNow() {
         benchmarkHistory: niftyCache?.fiveMinute || [],
         now
       });
-      evaluated.push(...applyDayLimits([...evaluation, ...s1], row.candles));
+      const entries = applyDayLimits([...evaluation, ...s1], row.candles);
+      const sessionNow = mergeBars([], row.candles);
+      const ltp = sessionNow.at(-1)?.c;
+      for (const entry of entries) {
+        if (!entry.candleTime) continue;
+        entry.ltp = ltp;
+        Object.assign(entry, tradeState(entry, sessionNow));
+      }
+      evaluated.push(...entries);
       if (updatedFiveMinute.length !== cache.fiveMinute.length) {
         cache.fiveMinute = updatedFiveMinute;
         await saveHistoryBatch([cache]);
@@ -383,12 +402,7 @@ async function scanNow() {
       }
     }
     const failedCount = response.failedCount || response.results.filter((row) => row.error).length;
-    fallbackPrices = new Map(response.results.filter((row) => row.instrumentKey && row.candles?.length)
-      .map((row) => [row.instrumentKey, row.candles.at(-1)]));
-    const keyBySymbol = new Map(completed.map((row) => [row.symbol, row.instrumentKey]));
-    for (const item of evaluated) item.instrumentKey = keyBySymbol.get(item.symbol);
     renderResults(evaluated, response.fetchedAt, failedCount);
-    await refreshPrices(lastRows);
     setProgress(response.session ? "Last trading session " + response.session + " scanned from cached candles." :
       "Scan complete. Next scan after the next 5-minute close.", null);
     if (failedCount) showToast(failedCount + " symbols did not return candle data.", true);
