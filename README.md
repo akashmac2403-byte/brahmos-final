@@ -23,6 +23,13 @@ The **three required variables are UPSTOX_API_KEY, UPSTOX_API_SECRET, and UPSTOX
 
 Upstox official references: [token generation](https://upstox.com/developer/api-documentation/get-token/), [5-minute candles](https://upstox.com/developer/api-documentation/v3/get-intra-day-candle-data/), [historical candles](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/), [instrument master](https://upstox.com/developer/api-documentation/instruments/), [rate limits](https://upstox.com/developer/api-documentation/rate-limiting/).
 
+## What's new in v1.4
+
+- **⚡ EARLY · S1 MASTER READY** — a Brahmos SIGNAL is tagged the moment it closes if a same-side S1 master candle (2+ stars, passing the S1 gap/time/NIFTY-or-RS filters) has already closed that session. In the 50-session backtest, 31 of the 40 Brahmos + S1 pairs already had their S1 master by the Brahmos candle, so this shows most pairs 5-15 minutes earlier. Not separately backtested.
+- **⏳ S1 ARMED · ABOVE/BELOW trigger** — when a stock already has a same-side Brahmos SIGNAL and S1 has its master + inside/HH/LL candle but has not triggered yet, the row shows the trigger, stop, T1/T2 and quantity so a stop order can be placed in advance. A stop order fills earlier than the 5-minute close used in the backtest.
+- **Alerts + sound** toggle: browser notification and a short beep once per new A+, EARLY or ARMED row each day (allow notifications when asked).
+- Open and connect the scanner by about 08:40 so the history download finishes before 09:15; otherwise the first 30 minutes after the download scan every 10 minutes instead of 5.
+
 ## What's new in v1.3
 
 - The signal board now shows **only Brahmos + S1 agreement rows** by default: green **★ A+ BRAHMOS + S1** and amber **⚠ S1 FILTERED** (both rows of each pair). The Blocked panel and the BUY/SELL/NET R cards follow the same view. Turn on **Show all signals** above the board to see every entry again.

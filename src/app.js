@@ -216,20 +216,68 @@ function liveClass(state) {
 
 let lastRender = null;
 
+// Browser notification + short beep for new A+, EARLY and ARMED rows (once per row per day).
+function notifyNew(items) {
+  if (!$("#alerts")?.checked) return;
+  let seen = {};
+  try { seen = JSON.parse(localStorage.getItem("brahmosAlerts") || "{}"); } catch { seen = {}; }
+  const today = istDate();
+  if (seen.day !== today) seen = { day: today, keys: [] };
+  const fresh = [];
+  for (const item of items) {
+    const kind = item.status === "ARMED" ? "ARMED" : item.confluence === "confirmed" ? "A+" : "EARLY";
+    const key = [item.symbol, item.side, item.strategy, kind].join("|");
+    if (seen.keys.includes(key)) continue;
+    seen.keys.push(key);
+    fresh.push(kind + " " + item.side + " " + item.symbol + (item.status === "ARMED" ? " · trigger " + price(item.entry) : " @ " + price(item.entry)));
+  }
+  try { localStorage.setItem("brahmosAlerts", JSON.stringify(seen)); } catch {}
+  if (!fresh.length) return;
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.frequency.value = 880; gain.gain.value = 0.08;
+    osc.connect(gain); gain.connect(ctx.destination);
+    osc.start(); osc.stop(ctx.currentTime + 0.35);
+  } catch {}
+  if ("Notification" in window && Notification.permission === "granted") {
+    new Notification("Brahmos scanner", { body: fresh.slice(0, 4).join("\n") + (fresh.length > 4 ? "\n+" + (fresh.length - 4) + " more" : "") });
+  }
+  showToast(fresh.slice(0, 3).join(" · "));
+}
+
 function renderResults(results, fetchedAt, failedCount) {
   lastRender = { results, fetchedAt, failedCount };
   const showAll = $("#show-all")?.checked;
   const rows = results.filter((item) => ["SIGNAL", "BLOCKED", "CONFIRMS"].includes(item.status));
   const agreements = annotateConfluence(rows);
+  const dayOf = (item) => new Date(Date.parse(item.candleTime) + 330 * 60000).toISOString().slice(0, 10);
+  const sameKey = (a, b) => a.symbol === b.symbol && a.side === b.side && dayOf(a) === dayOf(b);
+  const masters = results.filter((item) => item.status === "MASTER" && item.filtersOK);
+  // EARLY: Brahmos SIGNAL while a same-side 2-star S1 master (passing S1 filters) already closed.
+  for (const item of rows) {
+    if (item.strategy !== "BRAHMOS" || item.status !== "SIGNAL") continue;
+    item.early = masters.some((m) => sameKey(m, item) && Date.parse(m.candleTime) <= Date.parse(item.candleTime));
+  }
+  // ARMED: S1 waiting for its trigger on a stock that already has a same-side Brahmos SIGNAL.
+  const armed = results.filter((item) => item.status === "ARMED" &&
+    rows.some((r) => r.strategy === "BRAHMOS" && r.status === "SIGNAL" && sameKey(r, item)) &&
+    !rows.some((r) => r.strategy === "S1" && r.status !== "BLOCKED" && sameKey(r, item)));
+  for (const a of armed) {
+    for (const r of rows) if (r.strategy === "BRAHMOS" && r.status === "SIGNAL" && sameKey(r, a)) r.armedPending = a.entry;
+  }
+  rows.push(...armed);
   const body = $("#signals-body");
   const blockedBody = $("#blocked-body");
   body.replaceChildren();
   blockedBody.replaceChildren();
   rows.sort((a, b) => Date.parse(a.candleTime) - Date.parse(b.candleTime));
   // Default view: only Brahmos + S1 agreement rows (green A+ and amber S1 FILTERED).
-  const inView = (item) => showAll || Boolean(item.confluence);
+  const inView = (item) => showAll || Boolean(item.confluence) || item.early || item.status === "ARMED" || Number.isFinite(item.armedPending);
   const active = rows.filter((item) => item.status !== "BLOCKED" && inView(item));
   const blocked = rows.filter((item) => item.status === "BLOCKED" && inView(item));
+  const alertKeys = [];
   for (const item of active) {
     const row = document.createElement("tr");
     if (item.confluence) row.classList.add("confluence-" + item.confluence);
@@ -237,8 +285,16 @@ function renderResults(results, fetchedAt, failedCount) {
     setCell(row, item.side, "side " + sideClass);
     setCell(row, item.symbol, "symbol");
     setCell(row, item.strategy || "BRAHMOS");
-    const agreement = setCell(row, item.confluence === "confirmed" ? "★ A+ BRAHMOS + S1" :
-      item.confluence === "filtered" ? "⚠ S1 FILTERED" : "—", item.confluence ? "agreement agreement-" + item.confluence : "");
+    if (!item.confluence && item.early) row.classList.add("confluence-early");
+    if (item.status === "ARMED") row.classList.add("row-armed");
+    const tag = item.status === "ARMED" ? "⏳ S1 ARMED · " + (item.side === "BUY" ? "ABOVE " : "BELOW ") + price(item.entry) :
+      item.confluence === "confirmed" ? "★ A+ BRAHMOS + S1" :
+      item.confluence === "filtered" ? "⚠ S1 FILTERED" : item.early ? "⚡ EARLY · S1 MASTER READY" :
+      Number.isFinite(item.armedPending) ? "⏳ S1 PENDING · " + price(item.armedPending) : "—";
+    const agreement = setCell(row, tag + (item.confluence && item.early ? " ⚡" : ""), item.status === "ARMED" ? "agreement agreement-armed" :
+      item.confluence ? "agreement agreement-" + item.confluence : item.early ? "agreement agreement-early" : "");
+    if (item.early) agreement.title = "At the Brahmos candle a same-side 2-star S1 master (passing S1 filters) had already closed. Early view of a likely Brahmos + S1 pair. Not separately backtested.";
+    if (item.status === "ARMED") agreement.title = (item.reasons || []).join("; ") + ". Brahmos already signalled this side. A stop order at the trigger fills earlier than the 5-minute close used in the backtest.";
     if (item.confluence === "confirmed") agreement.title = "Backtest (206 stocks, 50 sessions): Brahmos + S1 same side = 77.5% T1 hit, 65% T2 hit. Hold the runner to T2.";
     if (item.confluence === "filtered") agreement.title = "Backtest: Brahmos with a filtered S1 = 51% T1 hit. Caution: smaller size or book fully at T1.";
     setCell(row, item.setup);
@@ -253,7 +309,7 @@ function renderResults(results, fetchedAt, failedCount) {
     const rValue = closed ? item.realizedR : item.pnlR;
     const rCell = setCell(row, signed(rValue, "R") + (closed ? " ✓" : ""), tone(rValue));
     rCell.title = closed ? "Booked as per plan: " + signed(item.realizedR, "R") + ". Price now vs entry: " + signed(item.pnlR, "R") + "." : "Open: current price vs entry.";
-    const live = setCell(row, item.liveState || "OPEN", liveClass(item.liveState || "OPEN"));
+    const live = setCell(row, item.status === "ARMED" ? "WAITING" : item.liveState || "OPEN", item.status === "ARMED" ? "badge live-open" : liveClass(item.liveState || "OPEN"));
     live.title = item.strategy === "S1" ? "S1 plan: full quantity to T2." : "Brahmos plan: 50% at T1, stop to entry, rest at T2.";
     setCell(row, Number.isFinite(item.rvol) ? item.rvol.toFixed(2) + "x" : "—", "numeric");
     setCell(row, item.strategy === "S1" ? (item.stars + " ★") :
@@ -262,6 +318,7 @@ function renderResults(results, fetchedAt, failedCount) {
     const statusCell = setCell(row, item.status, item.status === "SIGNAL" ? "badge badge-good" : "badge badge-muted");
     if (item.reasons?.length) statusCell.title = item.reasons.join("; ");
     body.appendChild(row);
+    if (item.status === "ARMED" || item.confluence === "confirmed" || item.early) alertKeys.push(item);
   }
   for (const item of blocked) {
     const row = document.createElement("tr");
@@ -289,6 +346,7 @@ function renderResults(results, fetchedAt, failedCount) {
   netEl.textContent = (active.length ? signed(netR, "R") : "—");
   netEl.className = active.length ? (netR >= 0 ? "positive" : "negative") : "";
   $("#net-caption").textContent = closedR.length + " closed · " + openR.length + " open (at current price)";
+  notifyNew(alertKeys);
   $("#blocked-meta").textContent = blocked.length ? blocked.length + " blocked setups · hover a row for detail" : "No blocked setups in this scan.";
   $("#blocked-table").classList.toggle("hidden", blocked.length === 0);
   $("#blocked-empty").classList.toggle("hidden", blocked.length > 0);
@@ -399,6 +457,7 @@ async function scanNow() {
       for (const entry of entries) {
         if (!entry.candleTime) continue;
         entry.ltp = ltp;
+        if (entry.status === "MASTER" || entry.status === "ARMED") continue;
         Object.assign(entry, tradeState(entry, sessionNow));
       }
       evaluated.push(...entries);
@@ -453,6 +512,13 @@ function stopAutoScan() {
 }
 
 scanButton.addEventListener("click", scanNow);
+$("#alerts").addEventListener("change", async () => {
+  if ($("#alerts").checked && "Notification" in window && Notification.permission === "default") {
+    try { await Notification.requestPermission(); } catch {}
+  }
+  try { localStorage.setItem("brahmosAlertsOn", $("#alerts").checked ? "1" : "0"); } catch {}
+});
+try { if (localStorage.getItem("brahmosAlertsOn") === "1") $("#alerts").checked = true; } catch {}
 $("#show-all").addEventListener("change", () => {
   if (lastRender) renderResults(lastRender.results, lastRender.fetchedAt, lastRender.failedCount);
 });

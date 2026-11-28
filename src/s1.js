@@ -70,6 +70,17 @@ export function evaluateS1({ symbol, dailyBars, historicalFiveMinute, currentFiv
     const retestReject = gapDown && retestedYL && b.h >= last.l && b.c < last.l;
     const masterBuy = b.c > b.o && stars >= 1 && upBreak;
     const masterSell = b.c < b.o && stars >= 1 && (!gapDown || retestedYL) && (downBreak || retestReject);
+    // Early-warning rows (do not change S1 signals): starred master candles with the same S1 filters.
+    if (masterBuy || masterSell) {
+      const mDir = masterBuy ? 1 : -1;
+      const mn = nifty.get(Date.parse(b.t));
+      const mRs = mDir * (100 * (b.c / last.c - 1) - mn?.change);
+      const mAligned = mn && (mDir === 1 ? mn.close > mn.ema && mn.change >= -0.2 : mn.close < mn.ema && mn.change <= 0.2);
+      const mFiltersOK = stars >= 2 && (!Number.isFinite(gap) || mDir * gap < 1.5) && offset(b.t) < 225 &&
+        Boolean(mAligned || (Number.isFinite(mRs) && mRs >= 2));
+      output.push({ symbol, strategy: "S1", side: mDir === 1 ? "BUY" : "SELL", status: "MASTER",
+        setup: "S1 MASTER", time: clock(b.t), candleTime: b.t, stars, filtersOK: mFiltersOK, rs: mRs });
+    }
     if (pending && i > pending.readyIndex) {
       const stopped = pending.dir === 1 ? b.l <= pending.stop : b.h >= pending.stop;
       if (stopped) pending = null;
@@ -114,6 +125,17 @@ export function evaluateS1({ symbol, dailyBars, historicalFiveMinute, currentFiv
       }
     }
     previousMaster = masterBuy ? { dir: 1, stars } : masterSell ? { dir: -1, stars } : null;
+  }
+  // Still waiting for the trigger at the latest closed candle: expose trigger/stop so an order can be pre-placed.
+  if (pending && all[pending.readyIndex]) {
+    const risk = Math.abs(pending.trigger - pending.stop);
+    output.push({ symbol, strategy: "S1", side: pending.dir === 1 ? "BUY" : "SELL", status: "ARMED",
+      setup: "S1 ARMED", time: clock(all[pending.readyIndex].t), candleTime: all[pending.readyIndex].t,
+      entry: pending.trigger, stop: pending.stop, t1: pending.trigger + pending.dir * risk,
+      t2: pending.trigger + pending.dir * 2 * risk, stars: pending.stars, score: pending.stars,
+      quantity: risk > 0 ? Math.floor(riskRs / risk) : null,
+      reasons: ["Trigger: a 5-minute close " + (pending.dir === 1 ? "above " : "below ") + pending.trigger.toFixed(2) +
+        " before the stop " + pending.stop.toFixed(2) + " is touched"] });
   }
   return output;
 }

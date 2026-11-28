@@ -59,9 +59,9 @@
 
         <section class="results-section">
           <div class="section-title">
-            <div><div id="session-label" class="eyebrow">LATEST TRADING SESSION</div><h2>Signal board <small class="view-tag">Brahmos + S1 only</small></h2></div>
+            <div><div id="session-label" class="eyebrow">LATEST TRADING SESSION</div><h2>Signal board <small class="view-tag">Brahmos + S1 · early · armed</small></h2></div>
             <div class="board-tools">
-              <label class="toggle"><input id="show-all" type="checkbox" /><span class="toggle-track"></span><span>Show all signals</span></label>
+              <div class="tool-row"><label class="toggle"><input id="alerts" type="checkbox" /><span class="toggle-track"></span><span>Alerts + sound</span></label><label class="toggle"><input id="show-all" type="checkbox" /><span class="toggle-track"></span><span>Show all signals</span></label></div>
               <span id="results-meta" class="muted">No scan yet</span>
             </div>
           </div>
@@ -97,6 +97,7 @@
           <div class="settings-body">
             <p>Entries follow the latest attached Brahmos FINAL Pine defaults: Brahmos opening setup and confirmation, plus independent S1 master-volume breakout, next-bar structure, trigger and backtested filters. Both share the 3-trade / 2-stop daily limits. Quantity uses ₹1,000 risk per trade.</p>
             <p>CURRENT is the latest 5-minute close from the most recent scan; % FROM ENTRY and P&amp;L (R) are direction-adjusted (green = in profit, red = in loss). LIVE follows the plan from the candles after the signal: Brahmos books 50% at T1 then moves the stop to entry; S1 holds full quantity to T2. A+ and caution tags come from a 50-session backtest of this same engine and are guidance, not guarantees.</p>
+            <p>Default board: ★ A+ (Brahmos + S1 both passed), ⚠ S1 FILTERED, ⚡ EARLY (Brahmos signal while a same-side 2-star S1 master that passes the S1 filters has already closed) and ⏳ S1 ARMED (S1 waiting for its trigger on a stock that already has a same-side Brahmos signal; the trigger price can be used for a stop order). EARLY and ARMED are early views and were not separately backtested. For 5-minute scans from 09:20, open and connect the scanner by about 08:40 so the history download finishes before the market opens.</p>
             <p>PRIME and RES markers are excluded from the entry board: PRIME is a runner confirmation and RES is a watch marker in the source indicator.</p>
             <button id="clear-cache" class="button button-quiet">Clear local candle cache</button>
           </div>
