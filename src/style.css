@@ -152,3 +152,11 @@ tbody tr.row-open td { background: #2a2614; border-top-color: #8a7a2f; }
 tbody tr.row-open td:first-child { box-shadow: inset 4px 0 #ffd65c; }
 td.agreement-open { color: #ffd65c; font-weight: 800; }
 tbody tr.row-info td { opacity: 0.62; }
+
+/* v1.6 sector */
+tbody tr.row-sector td { background: #1d2140; border-top-color: #4b55a8; }
+tbody tr.row-sector td:first-child { box-shadow: inset 4px 0 #9aa6ff; }
+td.agreement-sector { color: #b7c0ff; font-weight: 800; }
+td.sector { white-space: nowrap; font-size: 12px; color: #a9b8c9; }
+td.sector-top { color: #6ff0a8; font-weight: 700; }
+td.sector-against { color: #ff8a8a; }

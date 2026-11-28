@@ -6,12 +6,14 @@ import authStatus from "./api/auth-status.js";
 import universe from "./api/universe.js";
 import history from "./api/history.js";
 import intraday from "./api/intraday.js";
+import backtestHistory from "./api/backtest-history.js";
 import { startLogin, finishLogin, logout } from "./lib/oauth.js";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const routes = new Map([
   ["/api/auth-status", authStatus], ["/api/universe", universe],
-  ["/api/history", history], ["/api/intraday", intraday]
+  ["/api/history", history], ["/api/intraday", intraday],
+  ["/api/backtest-history", backtestHistory]
 ]);
 const assets = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
@@ -21,6 +23,9 @@ const assets = new Map([
   ["/src/s1.js", ["src/s1.js", "text/javascript; charset=utf-8"]],
   ["/src/confluence.js", ["src/confluence.js", "text/javascript; charset=utf-8"]],
   ["/src/store.js", ["src/store.js", "text/javascript; charset=utf-8"]],
+  ["/src/plan.js", ["src/plan.js", "text/javascript; charset=utf-8"]],
+  ["/src/sectors.js", ["src/sectors.js", "text/javascript; charset=utf-8"]],
+  ["/src/backtest.js", ["src/backtest.js", "text/javascript; charset=utf-8"]],
   ["/src/style.css", ["src/style.css", "text/css; charset=utf-8"]]
 ]);
 

@@ -1,5 +1,6 @@
 import { gunzipSync } from "node:zlib";
 import { istDate } from "../lib/server.js";
+import { SECTORS } from "../src/sectors.js";
 
 const INSTRUMENTS_URL = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz";
 
@@ -55,11 +56,20 @@ export default async function handler(req, res) {
       row.segment === "NSE_INDEX" &&
       /nifty\s*50/i.test((row.trading_symbol || "") + " " + (row.name || ""))
     );
+    const norm = (text) => String(text || "").toLowerCase().replace(/[^a-z0-9&]+/g, " ").trim();
+    const indexRows = records.filter((row) => row.segment === "NSE_INDEX");
+    const sectors = [];
+    for (const [id, info] of Object.entries(SECTORS)) {
+      const wanted = info.names.map(norm);
+      const hit = indexRows.find((row) => wanted.includes(norm(row.trading_symbol)) || wanted.includes(norm(row.name)));
+      if (hit?.instrument_key) sectors.push({ id, symbol: "SECTOR " + id, instrumentKey: hit.instrument_key });
+    }
     if (!stocks.length) throw new Error("No active NSE F&O equity contracts were found in the Upstox instrument file.");
     return res.status(200).json({
       stocks,
       count: stocks.length,
       benchmark: nifty?.instrument_key || "NSE_INDEX|Nifty 50",
+      sectors,
       updatedAt: new Date().toISOString()
     });
   } catch (error) {

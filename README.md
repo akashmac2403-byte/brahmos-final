@@ -23,6 +23,24 @@ The **three required variables are UPSTOX_API_KEY, UPSTOX_API_SECRET, and UPSTOX
 
 Upstox official references: [token generation](https://upstox.com/developer/api-documentation/get-token/), [5-minute candles](https://upstox.com/developer/api-documentation/v3/get-intra-day-candle-data/), [historical candles](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/), [instrument master](https://upstox.com/developer/api-documentation/instruments/), [rate limits](https://upstox.com/developer/api-documentation/rate-limiting/).
 
+## What's new in v1.6 — sector filter, 1★ + sector, 10 trades a day
+
+Backtest Oct–Nov 2026 (Yahoo 5-minute data, 227 F&O stocks, 38 sessions, 0.06% cost):
+
+| Plan | Trades | T1 | Net R | Max DD |
+|---|---|---|---|---|
+| v1.5 (cap 4) | 98 | 64% | +46.4 | 1.8R |
+| v1.5 rules, cap 10 | 131 | 63% | +58.6 | 1.9R |
+| + skip when sector moves against | 119 | 65% | +62.1 | 3.2R |
+| + 🏭 SECTOR TOP-3 (plain Brahmos / amber) | 158 | 65% | +75.6 | 3.2R |
+| + 🏭 1★ S1 + sector top-3 (full size) | 234 | 59% | +91.1 | 6.7R |
+
+1★ rows are taken at half quantity because they add about +0.20R a trade with a much deeper drawdown.
+
+- New SECTOR column: sector index, rank among 17 NSE sectors, move vs previous close in the trade direction.
+- Sector index keys are resolved from the Upstox instrument file (`/api/universe` returns `sectors`); their candles come with the first intraday batch.
+- Max 10 new trades a day, one per stock.
+
 ## What's new in v1.5 — trade plan from the full backtest
 
 Backtest: scanner engine on Yahoo 5-minute data, 212 F&O stocks, 39 sessions (30 Sep – 27 Nov 2026), about 0.06% round-trip cost and slippage included.

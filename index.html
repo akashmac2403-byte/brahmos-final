@@ -59,7 +59,7 @@
 
         <section class="results-section">
           <div class="section-title">
-            <div><div id="session-label" class="eyebrow">LATEST TRADING SESSION</div><h2>Signal board <small class="view-tag">Trade plan · EARLY · A+ · S1 OPEN</small></h2></div>
+            <div><div id="session-label" class="eyebrow">LATEST TRADING SESSION</div><h2>Signal board <small class="view-tag">Trade plan v1.6 · EARLY · A+ · S1 OPEN · SECTOR</small></h2></div>
             <div class="board-tools">
               <div class="tool-row"><label class="toggle"><input id="alerts" type="checkbox" /><span class="toggle-track"></span><span>Alerts + sound</span></label><label class="toggle"><input id="show-all" type="checkbox" /><span class="toggle-track"></span><span>Show all signals</span></label></div>
               <span id="results-meta" class="muted">No scan yet</span>
@@ -72,7 +72,7 @@
           </div>
           <div class="table-wrap">
             <table id="signals-table" class="hidden">
-              <thead><tr><th>SIDE</th><th>SYMBOL</th><th>STRATEGY</th><th>AGREEMENT</th><th>SETUP</th><th>TIME</th><th>ENTRY</th><th>STOP</th><th>T1</th><th>T2</th><th>CURRENT</th><th>% FROM ENTRY</th><th>RESULT (R)</th><th>LIVE</th><th>RVOL</th><th>SCORE / STARS</th><th>QTY</th><th>STATUS</th></tr></thead>
+              <thead><tr><th>SIDE</th><th>SYMBOL</th><th>STRATEGY</th><th>AGREEMENT</th><th>SETUP</th><th>SECTOR</th><th>TIME</th><th>ENTRY</th><th>STOP</th><th>T1</th><th>T2</th><th>CURRENT</th><th>% FROM ENTRY</th><th>RESULT (R)</th><th>LIVE</th><th>RVOL</th><th>SCORE / STARS</th><th>QTY</th><th>STATUS</th></tr></thead>
               <tbody id="signals-body"></tbody>
             </table>
           </div>
@@ -86,7 +86,7 @@
           <div id="blocked-empty" class="empty-state small-empty"><strong>No blocked setups</strong></div>
           <div class="table-wrap">
             <table id="blocked-table" class="hidden">
-              <thead><tr><th>SIDE</th><th>SYMBOL</th><th>STRATEGY</th><th>SETUP</th><th>TIME</th><th>ENTRY</th><th>STOP</th><th>CURRENT</th><th>% FROM ENTRY</th><th>IF TAKEN</th><th>SCORE / STARS</th><th>WHY BLOCKED</th></tr></thead>
+              <thead><tr><th>SIDE</th><th>SYMBOL</th><th>STRATEGY</th><th>SETUP</th><th>SECTOR</th><th>TIME</th><th>ENTRY</th><th>STOP</th><th>CURRENT</th><th>% FROM ENTRY</th><th>IF TAKEN</th><th>SCORE / STARS</th><th>WHY BLOCKED</th></tr></thead>
               <tbody id="blocked-body"></tbody>
             </table>
           </div>
@@ -97,7 +97,7 @@
           <div class="settings-body">
             <p>Entries follow the latest attached Brahmos FINAL Pine defaults: Brahmos opening setup and confirmation, plus independent S1 master-volume breakout, next-bar structure, trigger and backtested filters. Both share the 3-trade / 2-stop daily limits. Quantity uses ₹1,000 risk per trade.</p>
             <p>CURRENT is the latest 5-minute close from the most recent scan; % FROM ENTRY and P&amp;L (R) are direction-adjusted (green = in profit, red = in loss). LIVE follows the plan from the candles after the signal: Brahmos books 50% at T1 then moves the stop to entry; S1 holds full quantity to T2. A+ and caution tags come from a 50-session backtest of this same engine and are guidance, not guarantees.</p>
-            <p>Default board = v1.5 trade plan (backtest: 212 F&amp;O stocks, 39 sessions, after costs about +0.43R a trade, max drawdown 1.8R). TAKE rows: ⚡ EARLY (Brahmos signal while a same-side 2-star S1 master that passes the S1 filters has already closed; Brahmos exits), ★ A+ (S1 row of a Brahmos + S1 pair when you are not already in through EARLY; full quantity to T2) and 🚀 S1 OPEN (S1 signal on the 09:25 candle; full quantity to T2). Max 4 new trades a day, one per stock. ⏳ S1 ARMED gives the trigger for a stop order. Plain Brahmos, ⚠ S1 FILTERED (now in the lower panel as watch only) and S1 signals after 09:25 are not taken. Click Scan now by about 08:40 to download history, then switch on Auto scan: it waits and scans at 09:20, then every 5 minutes.</p>
+            <p>Default board = v1.6 trade plan (backtest Oct–Nov 2026, 227 F&amp;O stocks, 38 sessions, after costs). TAKE rows: ⚡ EARLY, ★ A+ (S1 row of a Brahmos + S1 pair) and 🚀 S1 OPEN (09:25 candle) — each skipped when its sector index is moving against the trade; 🏭 SECTOR TOP-3 (a Brahmos signal without S1 confirmation, or with a filtered S1, whose sector is top-3 in the trade direction); and 🏭 1★ S1 + SECTOR (S1 blocked only for a 1-star master, after 09:25, sector top-3) at half quantity. Max 10 new trades a day, one per stock. The SECTOR column shows the stock's NSE sector index, its rank among the sectors and its move vs the previous close in the trade direction, at the signal candle. Sector index keys come from the Upstox instrument file; a sector that cannot be found is neutral (never skips, never adds). Click Scan now by about 08:40 to download history, then switch on Auto scan: it waits and scans at 09:20, then every 5 minutes.</p>
             <p>PRIME and RES markers are excluded from the entry board: PRIME is a runner confirmation and RES is a watch marker in the source indicator.</p>
             <button id="clear-cache" class="button button-quiet">Clear local candle cache</button>
           </div>

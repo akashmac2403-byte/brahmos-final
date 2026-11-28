@@ -45,9 +45,19 @@ export default async function handler(req, res) {
           "Could not load NIFTY candles: " + error.message
     });
   }
+  // Sector index candles (v1.6), only with the first batch. A failed sector is skipped, never fatal.
+  const sectorKeys = Array.isArray(req.body?.sectorKeys) ? req.body.sectorKeys
+    .map(String).filter((key) => /^NSE_INDEX\|.+$/.test(key)).slice(0, 25) : [];
+  const sectors = {};
+  if (req.body?.includeBenchmark !== false && sectorKeys.length) {
+    await mapLimit(sectorKeys, 5, async (key) => {
+      try { sectors[key] = await getIntraday(session.token, key); } catch { /* neutral sector */ }
+    });
+  }
   return res.status(200).json({
     results,
     benchmark,
+    sectors,
     fetchedAt: new Date().toISOString(),
     failedCount: failed.length
   });

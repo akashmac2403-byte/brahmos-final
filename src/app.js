@@ -1,6 +1,7 @@
 import { evaluateBrahmos } from "./strategy.js";
 import { evaluateS1, applyDayLimits } from "./s1.js";
-import { annotateConfluence } from "./confluence.js";
+import { applyPlan } from "./plan.js";
+import { makeSectorRanker, prevCloseFromDaily } from "./sectors.js";
 import { clearAll, getAllHistory, saveHistoryBatch } from "./store.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -11,6 +12,8 @@ const toast = $("#toast");
 
 let universe = [];
 let benchmarkKey = "NSE_INDEX|Nifty 50";
+let sectorList = []; // [{ id, symbol, instrumentKey }] resolved by /api/universe
+let currentSectorData = null;
 let scanBusy = false;
 let autoTimer = null;
 let lastScanAt = 0;
@@ -75,6 +78,7 @@ async function loadUniverse(force = false) {
     const result = await requestJSON("/api/universe");
     universe = result.stocks;
     benchmarkKey = result.benchmark || benchmarkKey;
+    sectorList = Array.isArray(result.sectors) ? result.sectors : [];
     $("#universe-count").textContent = result.count.toLocaleString("en-IN");
     $("#universe-updated").textContent = "Instrument file refreshed " +
       new Intl.DateTimeFormat("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: IST }).format(new Date(result.updatedAt));
@@ -112,7 +116,7 @@ async function maybeLoadHistory(force = false) {
   const cached = await getAllHistory();
   const cacheByKey = new Map(cached.map((item) => [item.instrumentKey, item]));
   const today = istDate();
-  const needed = [...universe, { symbol: "NIFTY", instrumentKey: benchmarkKey }].filter((stock) => {
+  const needed = [...universe, { symbol: "NIFTY", instrumentKey: benchmarkKey }, ...sectorList].filter((stock) => {
     const item = cacheByKey.get(stock.instrumentKey);
     return force || !item || item.sessionDate !== today || Date.now() - item.savedAt > 20 * 60 * 60 * 1000;
   });
@@ -225,7 +229,8 @@ function notifyNew(items) {
   if (seen.day !== today) seen = { day: today, keys: [] };
   const fresh = [];
   for (const item of items) {
-    const kind = item.kind === "ARMED" ? "ARMED" : item.kind === "APLUS" ? "A+" : item.kind === "OPEN" ? "S1 OPEN" : "EARLY";
+    const kind = item.kind === "ARMED" ? "ARMED" : item.kind === "APLUS" ? "A+" : item.kind === "OPEN" ? "S1 OPEN" :
+      item.kind === "SECTOR" ? "SECTOR" : item.kind === "S1_1STAR" ? "1★ SECTOR ½" : "EARLY";
     const key = [item.symbol, item.side, item.strategy, kind].join("|");
     if (seen.keys.includes(key)) continue;
     seen.keys.push(key);
@@ -250,63 +255,21 @@ function notifyNew(items) {
 function renderResults(results, fetchedAt, failedCount) {
   lastRender = { results, fetchedAt, failedCount };
   const showAll = $("#show-all")?.checked;
-  const rows = results.filter((item) => ["SIGNAL", "BLOCKED", "CONFIRMS"].includes(item.status));
-  const agreements = annotateConfluence(rows);
-  const dayOf = (item) => new Date(Date.parse(item.candleTime) + 330 * 60000).toISOString().slice(0, 10);
-  const sameKey = (a, b) => a.symbol === b.symbol && a.side === b.side && dayOf(a) === dayOf(b);
-  const masters = results.filter((item) => item.status === "MASTER" && item.filtersOK);
-  // EARLY: Brahmos SIGNAL while a same-side 2-star S1 master (passing S1 filters) already closed.
-  for (const item of rows) {
-    if (item.strategy !== "BRAHMOS" || item.status !== "SIGNAL") continue;
-    item.early = masters.some((m) => sameKey(m, item) && Date.parse(m.candleTime) <= Date.parse(item.candleTime));
-  }
-  // ARMED: S1 waiting for its trigger on a stock that already has a same-side Brahmos SIGNAL.
-  const armed = results.filter((item) => item.status === "ARMED" &&
-    rows.some((r) => r.strategy === "BRAHMOS" && r.status === "SIGNAL" && sameKey(r, item)) &&
-    !rows.some((r) => r.strategy === "S1" && r.status !== "BLOCKED" && sameKey(r, item)));
-  for (const a of armed) {
-    for (const r of rows) if (r.strategy === "BRAHMOS" && r.status === "SIGNAL" && sameKey(r, a)) r.armedPending = a.entry;
-  }
-  rows.push(...armed);
+  const ranker = makeSectorRanker(currentSectorData || {});
+  const { rows, agreements, takeCount, maxTrades: MAX_TRADES } = applyPlan(results, {
+    sectorOf: (row) => ranker(row.symbol, row.side, row.candleTime)
+  });
+  const sectorText = (item) => item.sector ? item.sector.label + " #" + item.sector.rank + " " +
+    (item.sector.change > 0 ? "+" : "") + item.sector.change.toFixed(2) + "%" : "—";
   const body = $("#signals-body");
   const blockedBody = $("#blocked-body");
   body.replaceChildren();
   blockedBody.replaceChildren();
-  const offsetOf = (item) => {
-    const d = new Date(Date.parse(item.candleTime) + 330 * 60000);
-    return d.getUTCHours() * 60 + d.getUTCMinutes() - 555;
-  };
-  rows.sort((a, b) => Date.parse(a.candleTime) - Date.parse(b.candleTime) || (a.strategy === "BRAHMOS" ? -1 : 1));
-  // v1.5 trade plan (backtest 212 F&O stocks, 39 sessions): take only
-  //   ⚡ EARLY  - Brahmos SIGNAL with a same-side 2-star S1 master already closed (entry at Brahmos candle)
-  //   ★ A+      - S1 row of a Brahmos + S1 pair, unless already in via EARLY (entry at S1 candle)
-  //   🚀 S1 OPEN - S1 signal on the 09:25 candle (opening breakout)
-  // Plain Brahmos, amber pairs and later S1 signals are not taken. Max 4 new trades a day, one per stock.
-  const MAX_TRADES = 4;
-  const taken = new Set();
-  let takeCount = 0;
-  for (const item of rows) {
-    item.kind = null; item.take = undefined; item.skipReason = undefined;
-    if (item.status === "ARMED") { item.kind = "ARMED"; continue; }
-    const isS1 = item.strategy === "S1" && (item.status === "SIGNAL" || item.status === "CONFIRMS");
-    if (item.strategy === "BRAHMOS" && item.status === "SIGNAL" && item.early) item.kind = "EARLY";
-    else if (isS1 && item.confluence === "confirmed") item.kind = "APLUS";
-    else if (isS1 && offsetOf(item) < 15) item.kind = "OPEN";
-    else if (item.strategy === "BRAHMOS" && item.status === "SIGNAL" && item.confluence === "confirmed") item.kind = "APLUS_INFO";
-    else if (item.strategy === "BRAHMOS" && item.status === "SIGNAL" && item.confluence === "filtered") item.kind = "AMBER";
-    if (!["EARLY", "APLUS", "OPEN"].includes(item.kind)) continue;
-    const key = item.symbol + "|" + dayOf(item);
-    if (taken.has(key)) { item.take = false; item.skipReason = "Already in this stock"; continue; }
-    if (takeCount >= MAX_TRADES) { item.take = false; item.skipReason = "Day limit: " + MAX_TRADES + " trades"; continue; }
-    taken.add(key);
-    takeCount++;
-    item.take = true;
-  }
-  const inView = (item) => showAll || ["EARLY", "APLUS", "OPEN", "ARMED", "APLUS_INFO"].includes(item.kind);
-  const active = rows.filter((item) => item.status !== "BLOCKED" && item.kind !== "AMBER" && inView(item));
-  const blocked = rows.filter((item) => (item.status === "BLOCKED" && (showAll || item.confluence)) || item.kind === "AMBER");
+  const inView = (item) => showAll || ["EARLY", "APLUS", "OPEN", "SECTOR", "S1_1STAR", "ARMED", "APLUS_INFO"].includes(item.kind);
+  const active = rows.filter((item) => (item.status !== "BLOCKED" || item.kind === "S1_1STAR") && item.kind !== "AMBER" && inView(item));
+  const blocked = rows.filter((item) => (item.status === "BLOCKED" && item.kind !== "S1_1STAR" && (showAll || item.confluence)) || item.kind === "AMBER");
   for (const item of blocked) if (item.kind === "AMBER") {
-    item.reasons = ["S1 was filtered on this stock. Backtest: Brahmos with a filtered S1 = 56% T1, about +0.04R a trade after costs. Not traded."];
+    item.reasons = ["S1 was filtered and the sector is not top-3. Backtest: amber rows +0.12R a trade; with sector top-3 they become 🏭 SECTOR rows."];
   }
   const alertKeys = [];
   for (const item of active) {
@@ -319,26 +282,34 @@ function renderResults(results, fetchedAt, failedCount) {
     if (item.status === "ARMED") row.classList.add("row-armed");
     if (item.kind === "EARLY") row.classList.add("confluence-early");
     if (item.kind === "OPEN") row.classList.add("row-open");
+    if (item.kind === "SECTOR" || item.kind === "S1_1STAR") row.classList.add("row-sector");
     if (item.take === false || item.kind === "APLUS_INFO") row.classList.add("row-info");
     const takeText = item.take ? " · TAKE" : item.take === false ? " · SKIP" : "";
     const tag = item.kind === "ARMED" ? "⏳ S1 ARMED · " + (item.side === "BUY" ? "ABOVE " : "BELOW ") + price(item.entry) :
       item.kind === "EARLY" ? (item.confluence === "confirmed" ? "⚡ EARLY → ★ A+ · HOLD RUNNER" : "⚡ EARLY" + takeText) :
       item.kind === "APLUS" ? (item.skipReason === "Already in this stock" ? "★ A+ CONFIRMS · HOLD RUNNER" : "★ A+ BRAHMOS + S1" + takeText) :
       item.kind === "OPEN" ? "🚀 S1 OPEN · 09:25" + takeText :
+      item.kind === "SECTOR" ? "🏭 SECTOR TOP-3 · BRAHMOS" + takeText :
+      item.kind === "S1_1STAR" ? "🏭 1★ S1 + SECTOR · ½ SIZE" + takeText :
       item.kind === "APLUS_INFO" ? "★ A+ · ENTRY ON S1 ROW" :
       item.confluence === "filtered" ? "⚠ S1 FILTERED" :
       Number.isFinite(item.armedPending) ? "⏳ S1 PENDING · " + price(item.armedPending) : "—";
     const tagClass = item.kind === "ARMED" ? "agreement agreement-armed" : item.kind === "EARLY" ? "agreement agreement-early" :
-      item.kind === "OPEN" ? "agreement agreement-open" : item.confluence ? "agreement agreement-" + item.confluence : "";
+      item.kind === "OPEN" ? "agreement agreement-open" :
+      item.kind === "SECTOR" || item.kind === "S1_1STAR" ? "agreement agreement-sector" : item.confluence ? "agreement agreement-" + item.confluence : "";
     const agreement = setCell(row, tag, tagClass);
     agreement.title =
       item.kind === "EARLY" ? "Brahmos signal while a same-side 2-star S1 master had already closed. Backtest (212 stocks, 39 sessions): 68% T1, about +0.27R a trade after costs. Plan: 50% at T1, stop to entry, rest at T2." :
       item.kind === "APLUS" ? "S1 confirmed a Brahmos signal on this stock. Backtest: S1 row of a Brahmos + S1 pair = 67% T1, about +0.69R a trade. Plan: full quantity to T2." :
       item.kind === "OPEN" ? "S1 signal on the 09:25 candle: the 09:15 candle closed across YH / 52-week high with volume. Backtest: 57% T1, 60% win, about +0.46R a trade, positive in every half-month. Plan: full quantity to T2." :
+      item.kind === "SECTOR" ? "Brahmos signal without an S1 confirmation (or with a filtered S1) whose sector index is top-3 in the trade direction. Backtest Oct-Nov: 47 trades, 70% T1, about +0.44R a trade. Plan: 50% at T1, stop to entry, rest at T2." :
+      item.kind === "S1_1STAR" ? "S1 blocked only because the master candle had 1 star, after 09:25, sector top-3. Backtest Oct-Nov: about +0.20R a trade and a deeper drawdown, so quantity is halved. Plan: full (half-size) quantity to T2." :
       item.kind === "APLUS_INFO" ? "Brahmos + S1 agree, but the Brahmos candle was not EARLY. Take the S1 row instead; this row is for reference." :
       item.kind === "ARMED" ? (item.reasons || []).join("; ") + ". Brahmos already signalled this side. Buy-stop at the trigger: 20 fills in the backtest, 65% T1." : "";
     if (item.take === false) agreement.title = item.skipReason + ". " + agreement.title;
     setCell(row, item.setup);
+    const secCell = setCell(row, sectorText(item), item.sector ? (item.sector.change > 0 ? (item.sector.rank <= 3 ? "sector sector-top" : "sector") : "sector sector-against") : "sector");
+    secCell.title = item.sector ? "Sector index move vs previous close, in the trade direction, at this candle. Rank " + item.sector.rank + " of " + item.sector.of + " sectors." : "No sector data for this stock.";
     setCell(row, item.time);
     setCell(row, price(item.entry));
     setCell(row, price(item.stop));
@@ -355,11 +326,11 @@ function renderResults(results, fetchedAt, failedCount) {
     setCell(row, Number.isFinite(item.rvol) ? item.rvol.toFixed(2) + "x" : "—", "numeric");
     setCell(row, item.strategy === "S1" ? (item.stars + " ★") :
       Number.isFinite(item.score) ? Math.round(item.score) + " / 100" : "—", "numeric");
-    setCell(row, item.take ? (Number.isFinite(item.quantity) ? item.quantity : "—") : item.kind === "ARMED" ? (Number.isFinite(item.quantity) ? item.quantity : "—") : "no add", "numeric");
+    setCell(row, item.take ? (Number.isFinite(item.quantity) ? (item.halfSize ? Math.floor(item.quantity / 2) : item.quantity) : "—") : item.kind === "ARMED" ? (Number.isFinite(item.quantity) ? item.quantity : "—") : "no add", "numeric");
     const statusText = item.take ? "TAKE" : item.kind === "ARMED" ? "ARMED" : item.take === false ? "SKIP" : item.kind === "APLUS_INFO" ? "INFO" : item.status;
     const statusCell = setCell(row, statusText, item.take ? "badge badge-good" : "badge badge-muted");
-    if (item.take === false) statusCell.title = item.skipReason;
     if (item.reasons?.length) statusCell.title = item.reasons.join("; ");
+    if (item.take === false) statusCell.title = item.skipReason;
     body.appendChild(row);
     if (item.take || item.kind === "ARMED") alertKeys.push(item);
   }
@@ -370,6 +341,7 @@ function renderResults(results, fetchedAt, failedCount) {
     setCell(row, item.symbol, "symbol");
     setCell(row, item.strategy || "BRAHMOS");
     setCell(row, item.setup);
+    setCell(row, sectorText(item), "sector");
     setCell(row, item.time);
     setCell(row, price(item.entry));
     setCell(row, price(item.stop));
@@ -384,7 +356,8 @@ function renderResults(results, fetchedAt, failedCount) {
   }
   const closedR = active.filter((item) => item.take && Number.isFinite(item.realizedR));
   const openR = active.filter((item) => item.take && item.realizedR == null && Number.isFinite(item.pnlR));
-  const netR = closedR.reduce((sum, item) => sum + item.realizedR, 0) + openR.reduce((sum, item) => sum + item.pnlR, 0);
+  const weight = (item) => item.halfSize ? 0.5 : 1;
+  const netR = closedR.reduce((sum, item) => sum + weight(item) * item.realizedR, 0) + openR.reduce((sum, item) => sum + weight(item) * item.pnlR, 0);
   const netEl = $("#net-r");
   netEl.textContent = (active.length ? signed(netR, "R") : "—");
   netEl.className = active.length ? (netR >= 0 ? "positive" : "negative") : "";
@@ -408,7 +381,7 @@ function renderResults(results, fetchedAt, failedCount) {
   if (active.length === 0) {
     $("#empty-state").querySelector("strong").textContent = showAll ? "No Brahmos FINAL or S1 signals" : "No trade-plan signal yet";
     $("#empty-state").querySelector("p").textContent = showAll ? "No confirmed entries passed the strategy conditions in this scan." :
-      "Rows appear for ⚡ EARLY, ★ A+ (Brahmos + S1) and 🚀 S1 OPEN (09:25). Turn on Show all signals to see every entry.";
+      "Rows appear for ⚡ EARLY, ★ A+ (Brahmos + S1), 🚀 S1 OPEN (09:25) and 🏭 SECTOR top-3. Turn on Show all signals to see every entry.";
   }
   $("#signals-table").classList.toggle("hidden", active.length === 0);
 }
@@ -423,6 +396,7 @@ function historicalResponse(cacheByKey) {
     session,
     evaluationNow: new Date(Date.parse(last.t) + 6 * 60 * 1000),
     benchmark: sessionBars(nifty),
+    sectors: Object.fromEntries(sectorList.map((sec) => [sec.instrumentKey, sessionBars(cacheByKey.get(sec.instrumentKey)?.fiveMinute)])),
     results: universe.map((stock) => ({
       symbol: stock.symbol,
       instrumentKey: stock.instrumentKey,
@@ -456,18 +430,33 @@ async function scanNow() {
       await runPool(groups.map((stocks, index) => ({ stocks, index })), 2, async (group) => {
         scanResponses[group.index] = await requestJSON("/api/intraday", {
           method: "POST",
-          body: JSON.stringify({ stocks: group.stocks, benchmarkKey, includeBenchmark: group.index === 0 })
+          body: JSON.stringify({ stocks: group.stocks, benchmarkKey, includeBenchmark: group.index === 0,
+            sectorKeys: group.index === 0 ? sectorList.map((sec) => sec.instrumentKey) : [] })
         });
       });
       response = {
         results: scanResponses.flatMap((item) => item.results),
         benchmark: scanResponses.find((item) => item.benchmark?.length)?.benchmark || [],
+        sectors: scanResponses.find((item) => item.sectors && Object.keys(item.sectors).length)?.sectors || {},
         fetchedAt: scanResponses.map((item) => item.fetchedAt).sort().at(-1),
         failedCount: scanResponses.reduce((sum, item) => sum + (item.failedCount || 0), 0)
       };
       if (!response.benchmark.length) response = historicalResponse(cacheByKey);
     } else response = historicalResponse(cacheByKey);
     const niftyCache = cacheByKey.get(benchmarkKey);
+    // Sector data for this session: today's bars + previous close from cached daily history.
+    {
+      const sessionDay = response.session || istDate(response.evaluationNow || new Date(response.fetchedAt));
+      currentSectorData = {};
+      for (const sec of sectorList) {
+        const cache = cacheByKey.get(sec.instrumentKey);
+        const bars = mergeBars([], (response.sectors || {})[sec.instrumentKey] || [])
+          .filter((bar) => istDate(new Date(bar.t)) === sessionDay);
+        let prevClose = prevCloseFromDaily(cache?.daily, sessionDay);
+        if (!(prevClose > 0)) prevClose = (cache?.fiveMinute || []).filter((bar) => istDate(new Date(bar.t)) < sessionDay).at(-1)?.c;
+        if (bars.length && prevClose > 0) currentSectorData[sec.id] = { prevClose, bars };
+      }
+    }
     const now = response.evaluationNow || new Date(response.fetchedAt);
     $("#session-label").textContent = response.session ? "LAST TRADING SESSION · " + response.session : "CURRENT SESSION · " + istDate(now);
     const completed = response.results.filter((row) => row.candles && !row.error);
