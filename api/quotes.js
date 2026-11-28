@@ -23,8 +23,9 @@ export default async function handler(req, res) {
     }
     return res.status(200).json({ quotes });
   } catch (error) {
-    return res.status(error.status === 401 ? 401 : error.status === 429 ? 429 : 502).json({
-      error: error.status === 401 ? "UPSTOX_TOKEN_EXPIRED" :
+    const invalidToken = error.status === 401 || (error.status === 403 && /token|auth/i.test(error.message));
+    return res.status(invalidToken ? 401 : error.status === 429 ? 429 : 502).json({
+      error: invalidToken ? "UPSTOX_TOKEN_EXPIRED" :
         error.status === 429 ? "UPSTOX_RATE_LIMIT" : "QUOTES_UNAVAILABLE",
       message: error.status === 429 ? "Upstox quote limit reached; retry later." : error.message
     });

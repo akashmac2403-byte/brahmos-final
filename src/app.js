@@ -18,6 +18,7 @@ let historyLoadedAt = 0;
 let toastTimer = null;
 let lastRows = [];
 let latestQuotes = {};
+let fallbackPrices = new Map();
 const IST = "Asia/Kolkata";
 
 function istDate(date = new Date()) {
@@ -165,9 +166,30 @@ function beforeTen(item) {
 }
 
 function quoteTime(timestamp) {
+  if (!timestamp) return "time unavailable";
   const date = new Date(timestamp);
   return Number.isNaN(date.getTime()) ? "time unavailable" :
     new Intl.DateTimeFormat("en-IN", { timeZone: IST, day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(date) + " IST";
+}
+
+function setPriceCells(row, value, timestamp, fallback = false) {
+  const valid = Number.isFinite(value) && value > 0 && Number.isFinite(row.entry) && row.entry > 0;
+  row.priceCell.textContent = valid ? price(value) + (fallback ? " †" : "") : "—";
+  row.priceCell.title = valid ? (fallback ? "Cached session close: " : "Upstox quote: ") + quoteTime(timestamp) : "Price unavailable";
+  const pct = valid ? (value / row.entry - 1) * (row.side === "SELL" ? -100 : 100) : NaN;
+  row.moveCell.textContent = Number.isFinite(pct) ? (pct >= 0 ? "+" : "") + pct.toFixed(2) + "%" : "—";
+  row.moveCell.className = "numeric " + (Number.isFinite(pct) ? pct >= 0 ? "positive" : "negative" : "");
+  row.moveCell.title = (fallback ? "Based on cached session close. " : "Based on Upstox last traded price. ") +
+    (row.status === "BLOCKED" ? "Hypothetical only: entry blocked." : "Movement from entry before charges, not booked P&L.");
+}
+
+function showFallback(rows) {
+  let count = 0;
+  for (const row of rows) {
+    const bar = fallbackPrices.get(row.instrumentKey);
+    if (bar) { setPriceCells(row, bar.c, bar.t, true); count++; }
+  }
+  return count;
 }
 
 async function refreshPrices(rows) {
@@ -182,25 +204,30 @@ async function refreshPrices(rows) {
     for (const row of rows) {
       const quote = latestQuotes[row.instrumentKey];
       const value = Number(quote?.lastPrice);
-      const valid = Number.isFinite(value) && value > 0 && Number.isFinite(row.entry) && row.entry > 0;
-      if (row.priceCell) {
-        row.priceCell.textContent = valid ? price(value) : "—";
-        row.priceCell.title = quote?.timestamp ? "Upstox quote: " + quoteTime(quote.timestamp) : "Quote unavailable";
-      }
-      if (row.moveCell) {
-        const pct = valid ? (value / row.entry - 1) * (row.side === "SELL" ? -100 : 100) : NaN;
-        row.moveCell.textContent = Number.isFinite(pct) ? (pct >= 0 ? "+" : "") + pct.toFixed(2) + "%" : "—";
-        row.moveCell.className = "numeric " + (Number.isFinite(pct) ? pct >= 0 ? "positive" : "negative" : "");
-        row.moveCell.title = row.status === "BLOCKED" ? "Hypothetical move only: entry was blocked; no trade was opened." :
-          "Price movement from signal entry, before charges; not booked P&L.";
+      if (Number.isFinite(value) && value > 0) setPriceCells(row, value, quote.timestamp);
+      else {
+        const bar = fallbackPrices.get(row.instrumentKey);
+        if (bar) setPriceCells(row, bar.c, bar.t, true);
       }
     }
     const times = Object.values(latestQuotes).map((q) => Date.parse(q.timestamp)).filter(Number.isFinite);
     const newest = times.length ? new Date(Math.max(...times)).toISOString() : null;
+    const missing = rows.filter((row) => !latestQuotes[row.instrumentKey]);
     $("#quote-note").textContent = "Upstox last traded price" + (newest ? " · latest quote " + quoteTime(newest) : " · quote time unavailable") +
-      ". On holidays this may be the previous session. MOVE % is directional and hypothetical for BLOCKED rows; no fees or exit rules included.";
+      (missing.length ? " · † cached session close for " + missing.length + " missing quotes." : ".") +
+      " On holidays prices may be from the previous session. MOVE % is hypothetical for BLOCKED rows; no fees or exit rules included.";
   } catch (error) {
-    $("#quote-note").textContent = "Price unavailable: " + error.message + ". Signals remain visible; retry with Scan now.";
+    const count = showFallback(rows);
+    const expired = error.code === "UPSTOX_TOKEN_EXPIRED" || error.code === "UPSTOX_LOGIN_REQUIRED" || /invalid token/i.test(error.message);
+    if (expired) {
+      stopAutoScan();
+      $("#connect-upstox").classList.remove("hidden");
+      $("#connect-upstox").textContent = "Reconnect Upstox";
+      $("#disconnect-upstox").classList.add("hidden");
+    }
+    $("#quote-note").textContent = (expired ? "Upstox token invalid or expired. Click Reconnect Upstox for the latest price. " :
+      "Quote unavailable: " + error.message + ". ") +
+      (count ? "† Showing cached last-session candle close (" + count + " stocks), not current price; MOVE % is based on that close." : "No cached session close available.");
   }
 }
 
@@ -356,6 +383,8 @@ async function scanNow() {
       }
     }
     const failedCount = response.failedCount || response.results.filter((row) => row.error).length;
+    fallbackPrices = new Map(response.results.filter((row) => row.instrumentKey && row.candles?.length)
+      .map((row) => [row.instrumentKey, row.candles.at(-1)]));
     const keyBySymbol = new Map(completed.map((row) => [row.symbol, row.instrumentKey]));
     for (const item of evaluated) item.instrumentKey = keyBySymbol.get(item.symbol);
     renderResults(evaluated, response.fetchedAt, failedCount);
