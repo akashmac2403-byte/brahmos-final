@@ -160,3 +160,11 @@ td.agreement-sector { color: #b7c0ff; font-weight: 800; }
 td.sector { white-space: nowrap; font-size: 12px; color: #a9b8c9; }
 td.sector-top { color: #6ff0a8; font-weight: 700; }
 td.sector-against { color: #ff8a8a; }
+
+/* v1.7 morning watchlist */
+.watch-section { border-color: #2f4a63; }
+.watch-window { gap: 8px; }
+.watch-window select { background: #17241e; color: #eaf2ed; border: 1px solid var(--border); border-radius: 7px; padding: 4px 8px; font: inherit; font-size: 11px; }
+tbody tr.row-watch-signal td { background: #14301f; border-top-color: #2f7a4f; }
+tbody tr.row-watch-signal td:first-child { box-shadow: inset 4px 0 #44d39a; }
+.watch-note { color: var(--muted); font-size: 10.5px; line-height: 1.6; margin: 10px 2px 0; }

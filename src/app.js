@@ -3,6 +3,7 @@ import { evaluateS1, applyDayLimits } from "./s1.js";
 import { applyPlan } from "./plan.js";
 import { makeSectorRanker, prevCloseFromDaily } from "./sectors.js";
 import { clearAll, getAllHistory, saveHistoryBatch } from "./store.js";
+import { evaluateWatchlist } from "./watchlist.js";
 
 const $ = (selector) => document.querySelector(selector);
 const scanButton = $("#scan-button");
@@ -266,6 +267,45 @@ function notifyNew(items) {
   showToast(fresh.slice(0, 3).join(" · "));
 }
 
+let lastWatch = [];
+function renderWatchlist(rows) {
+  lastWatch = rows;
+  const ranker = makeSectorRanker(currentSectorData || {});
+  const cutoff = $("#watch-window")?.value || "09:45";
+  const body = $("#watch-body");
+  body.replaceChildren();
+  const list = rows.map((item) => ({ ...item, hits: item.hits.filter((hit) => cutoff === "ALL" || hit.time <= cutoff) }))
+    .filter((item) => item.hits.length)
+    .map((item) => ({ ...item, first: item.hits[0],
+      secAt: ranker(item.symbol, "BUY", item.hits[0].candleTime),
+      secNow: ranker(item.symbol, "BUY", item.lastCandleTime) }))
+    .sort((a, b) => a.first.time.localeCompare(b.first.time) || (a.secAt?.rank ?? 99) - (b.secAt?.rank ?? 99));
+  const secTxt = (sec) => sec ? "#" + sec.rank + " / " + sec.of + "  (" + (sec.change > 0 ? "+" : "") + sec.change.toFixed(2) + "%)" : "—";
+  const secCls = (sec) => !sec ? "" : sec.change <= 0 ? "sector sector-against" : sec.rank <= 5 ? "sector sector-top" : "sector";
+  for (const item of list) {
+    const row = document.createElement("tr");
+    if (item.signals.length) row.classList.add("row-watch-signal");
+    setCell(row, item.symbol, "symbol");
+    setCell(row, item.secAt?.label || item.secNow?.label || "—", "sector");
+    const at = setCell(row, secTxt(item.secAt), secCls(item.secAt));
+    at.title = "Sector rank among gaining sectors at the first scan candle (1 = top gainer).";
+    setCell(row, secTxt(item.secNow), secCls(item.secNow));
+    setCell(row, item.first.time);
+    const times = setCell(row, item.hits.map((hit) => hit.time).join(" · "));
+    times.title = "Every closed 5-minute candle that passed all 6 rules (Chartink time = candle start).";
+    setCell(row, signed(item.first.chg, "%"), tone(item.first.chg));
+    setCell(row, item.first.volX.toFixed(1) + "x");
+    setCell(row, price(item.ltp));
+    setCell(row, signed(item.chgNow, "%"), tone(item.chgNow));
+    const sig = item.signals.map((e) => (e.strategy || "BRAHMOS") + " " + e.time).join(", ");
+    setCell(row, sig || "—", sig ? "positive" : "muted");
+    body.appendChild(row);
+  }
+  $("#watch-meta").textContent = list.length + " stocks · " + list.filter((item) => item.signals.length).length + " with a BUY signal";
+  $("#watch-table").classList.toggle("hidden", list.length === 0);
+  $("#watch-empty").classList.toggle("hidden", list.length > 0);
+}
+
 function renderResults(results, fetchedAt, failedCount) {
   lastRender = { results, fetchedAt, failedCount };
   const showAll = $("#show-all")?.checked;
@@ -476,6 +516,7 @@ async function scanNow() {
     $("#session-label").textContent = response.session ? "LAST TRADING SESSION · " + response.session : "CURRENT SESSION · " + istDate(now);
     const completed = response.results.filter((row) => row.candles && !row.error);
     const evaluated = [];
+    const watchRows = [];
     for (let index = 0; index < completed.length; index++) {
       const row = completed[index];
       const cache = cacheByKey.get(row.instrumentKey);
@@ -499,6 +540,10 @@ async function scanNow() {
         now
       });
       const entries = applyDayLimits([...evaluation, ...s1], row.candles);
+      const watch = evaluateWatchlist({ dailyBars: cache.daily, historicalFiveMinute: cache.fiveMinute,
+        currentFiveMinute: row.candles, now });
+      if (watch?.hits.length) watchRows.push({ symbol: row.symbol, ...watch,
+        signals: entries.filter((e) => e.side === "BUY" && e.candleTime && !["MASTER", "ARMED"].includes(e.status)) });
       const sessionNow = mergeBars([], row.candles);
       const ltp = sessionNow.at(-1)?.c;
       const compress = dailyCompression(cache.daily, istDate(now));
@@ -520,6 +565,7 @@ async function scanNow() {
       }
     }
     const failedCount = response.failedCount || response.results.filter((row) => row.error).length;
+    renderWatchlist(watchRows);
     renderResults(evaluated, response.fetchedAt, failedCount);
     setProgress(response.session ? "Last trading session " + response.session + " scanned from cached candles." :
       "Scan complete. Next scan after the next 5-minute close.", null);
@@ -588,6 +634,11 @@ $("#alerts").addEventListener("change", async () => {
   try { localStorage.setItem("brahmosAlertsOn", $("#alerts").checked ? "1" : "0"); } catch {}
 });
 try { if (localStorage.getItem("brahmosAlertsOn") === "1") $("#alerts").checked = true; } catch {}
+$("#watch-window").addEventListener("change", () => {
+  try { localStorage.setItem("brahmosWatchWindow", $("#watch-window").value); } catch {}
+  renderWatchlist(lastWatch);
+});
+try { const saved = localStorage.getItem("brahmosWatchWindow"); if (saved) $("#watch-window").value = saved; } catch {}
 $("#show-all").addEventListener("change", () => {
   if (lastRender) renderResults(lastRender.results, lastRender.fetchedAt, lastRender.failedCount);
 });

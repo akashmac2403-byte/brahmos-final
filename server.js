@@ -25,6 +25,7 @@ const assets = new Map([
   ["/src/store.js", ["src/store.js", "text/javascript; charset=utf-8"]],
   ["/src/plan.js", ["src/plan.js", "text/javascript; charset=utf-8"]],
   ["/src/sectors.js", ["src/sectors.js", "text/javascript; charset=utf-8"]],
+  ["/src/watchlist.js", ["src/watchlist.js", "text/javascript; charset=utf-8"]],
   ["/src/backtest.js", ["src/backtest.js", "text/javascript; charset=utf-8"]],
   ["/src/style.css", ["src/style.css", "text/css; charset=utf-8"]]
 ]);

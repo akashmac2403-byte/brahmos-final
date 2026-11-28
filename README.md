@@ -23,6 +23,20 @@ The **three required variables are UPSTOX_API_KEY, UPSTOX_API_SECRET, and UPSTOX
 
 Upstox official references: [token generation](https://upstox.com/developer/api-documentation/get-token/), [5-minute candles](https://upstox.com/developer/api-documentation/v3/get-intra-day-candle-data/), [historical candles](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/), [instrument master](https://upstox.com/developer/api-documentation/instruments/), [rate limits](https://upstox.com/developer/api-documentation/rate-limiting/).
 
+## What's new in v1.7 — morning watchlist scanner
+
+- New **Watchlist scanner** table above the signal board. It runs your Chartink rules on every closed 5-minute candle (no extra Upstox calls — same scan data):
+  1. Close > daily EMA 20 (today's close = current price)
+  2. Volume > 2 × average of the last 20 five-minute candles
+  3. Close > highest daily high of the last 5 days, as of the previous candle (today's running high included)
+  4. Close ≥ candle High × 0.95
+  5. Close > Open
+  6. Close > previous 5-minute close
+- Each row shows the stock's **sector**, the sector's **gainer rank** at the first scan candle and now (#1 = top gaining sector, out of 17), first scan time, every candle that passed, % change, volume multiple, LTP, and any **Brahmos / S1 BUY signal** on that stock. Rows with a Pine BUY signal are green.
+- **Candles till** selector (09:20 … full day, default 09:45). Times follow Chartink: "09:20" = the 09:20 candle, ready at about 9:25.
+- Backtest Oct 20–Nov 27 (cash data): 09:20 candle ≈ 6 stocks/day, 25% of them finish in the day's top 10; Pine BUY signals on watchlist stocks averaged +0.33R vs +0.15R elsewhere.
+- Data is NSE cash (Upstox NSE_EQ), not futures, so a few volume-based hits can differ from Chartink's futures scan.
+
 ## What's new in v1.6.2
 
 - 🏭 1★ (half-size) rows no longer use up the 10-trade day limit. Backtest Oct–Nov: +78.3R → +90.8R, same 4.9R max drawdown, because 1★ rows were blocking better trades later in the day.
