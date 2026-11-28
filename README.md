@@ -7,17 +7,26 @@ GitHub/Render repository for the supplied Brahmos FINAL 5-minute NSE F&O indicat
 1. Extract the ZIP. Create a GitHub repository and upload all extracted files directly into its root (including `server.js`, `render.yaml`, `api/`, `src/`, `lib/`). Do not upload the ZIP itself or a parent folder.
 2. Sign in to [Render](https://dashboard.render.com/), choose **New → Web Service**, connect GitHub, and select that repository. A static site will not run the API.
 3. Choose **Free** instance, **Node** runtime, build command `npm install`, start command `npm start`. Render may fill these from `render.yaml` when using **New → Blueprint** instead; both approaches work.
-4. In the service **Environment** tab, add key **UPSTOX_ACCESS_TOKEN** and paste today's Upstox access token as its value. Save and deploy. Never commit this token to GitHub.
-5. Wait for **Live** status and open the `onrender.com` URL. The first history download may take several minutes. Keep the browser tab open for automatic scans.
+4. In Upstox **My Apps → Brahmos FINAL**, edit the app's **Redirect URL** to `https://brahmos-final.onrender.com/auth/callback` (replace the host if your actual Render URL differs), then save. The old Vercel callback URL must be replaced. Leave Postback and Notifier blank for this flow.
+5. In your Render service → **Environment → Add Environment Variable**, set exactly these three keys, using the matching app credentials:
 
-The **only required variable is UPSTOX_ACCESS_TOKEN**. The API Key and Secret are used to generate a token in Upstox; they are not needed by this scanner. Never add the token to GitHub or a client-side JavaScript file. To renew it, change the Render Environment variable. Upstox access tokens expire at 3:30 AM IST the following day.
+   | Key | Value |
+   | --- | --- |
+   | `UPSTOX_API_KEY` | API Key shown under Brahmos FINAL in Upstox |
+   | `UPSTOX_API_SECRET` | API Secret from the same Upstox app |
+   | `UPSTOX_REDIRECT_URL` | Exact same `https://brahmos-final.onrender.com/auth/callback` URL registered in Upstox |
+
+   Remove the old `UPSTOX_ACCESS_TOKEN` variable. Never commit credentials to GitHub.
+6. Save and deploy. Open the `onrender.com` URL and click **Connect Upstox**. Complete login on Upstox; the scanner receives a token through the callback and keeps it in an encrypted, HTTP-only browser cookie. Repeat login after token expiry. The first history download is paced and can take around 5–10 minutes for all 218 stocks. Keep the browser tab open for automatic scans. If the account already exhausted its rolling quota, wait for the quota window and press **Refresh F&O list** to resume cached progress.
+
+The **three required variables are UPSTOX_API_KEY, UPSTOX_API_SECRET, and UPSTOX_REDIRECT_URL**. Access tokens are generated after browser login and expire at 3:30 AM IST the following day. A new app token on the same Upstox account does not reset user-level API request limits.
 
 Upstox official references: [token generation](https://upstox.com/developer/api-documentation/get-token/), [5-minute candles](https://upstox.com/developer/api-documentation/v3/get-intra-day-candle-data/), [historical candles](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/), [instrument master](https://upstox.com/developer/api-documentation/instruments/), [rate limits](https://upstox.com/developer/api-documentation/rate-limiting/).
 
 ## Scan behavior
 
 - Active NSE F&O equity stocks come from Upstox's current instrument file. The count is shown in the app.
-- Historical daily candles (from January 2000) and one month of 5-minute candles are cached in the browser. Each scan fetches today's 5-minute OHLCV bars. The first download can take several minutes and requires a browser with enough local storage.
+- Historical daily candles (from January 2000) and one month of 5-minute candles are cached in the browser. Each scan fetches today's 5-minute OHLCV bars. A shared server queue spaces Upstox requests and retries short 429 bursts. The first download requires a browser with enough local storage; completed batches remain cached if loading is interrupted.
 - Brahmos BUY/SELL follows the opening setup, trend and volume confirmation, same-slot RVOL, score and time/gap/NIFTY/risk filters. S1 independently follows starred volume breakout, next-candle inside/HH/LL structure, trigger/stop, time/gap/NIFTY/relative-strength filters. The board shows strategy, levels and quantity for ₹1,000 risk.
 - The Pine default shared daily limits are 3 entries or 2 stopped trades per stock. S1 confirming an active same-side Brahmos position is shown as confirmation without another entry. Brahmos books 50% at T1; S1 holds full quantity to T2 by default. The scanner does not track broker positions or place orders.
 - Auto scan runs while the browser tab remains open. After a full history download it uses 10-minute scans for 30 minutes, then scans every 5 minutes to manage Upstox's 2,000 standard API requests per 30 minutes. Signals during warmup can appear up to 10 minutes late.

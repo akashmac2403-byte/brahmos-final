@@ -6,6 +6,7 @@ import authStatus from "./api/auth-status.js";
 import universe from "./api/universe.js";
 import history from "./api/history.js";
 import intraday from "./api/intraday.js";
+import { startLogin, finishLogin, logout } from "./lib/oauth.js";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const routes = new Map([
@@ -57,6 +58,9 @@ export async function requestHandler(req, res) {
   try {
     const path = new URL(req.url, "http://localhost").pathname;
     if (path === "/health") return reply(res, 200, { status: "ok" });
+    if (path === "/auth/login" && req.method === "GET") return startLogin(req, res);
+    if (path === "/auth/callback" && req.method === "GET") return await finishLogin(req, res);
+    if (path === "/auth/logout" && req.method === "GET") return logout(req, res);
     const handler = routes.get(path);
     if (handler) {
       req.body = await parseBody(req);

@@ -7,5 +7,9 @@ services:
     startCommand: npm start
     healthCheckPath: /health
     envVars:
-      - key: UPSTOX_ACCESS_TOKEN
+      - key: UPSTOX_API_KEY
+        sync: false
+      - key: UPSTOX_API_SECRET
+        sync: false
+      - key: UPSTOX_REDIRECT_URL
         sync: false

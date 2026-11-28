@@ -70,11 +70,11 @@ async function loadUniverse(force = false) {
     $("#universe-updated").textContent = "Instrument file refreshed " +
       new Intl.DateTimeFormat("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: IST }).format(new Date(result.updatedAt));
     scanButton.disabled = !universe.length || scanBusy;
-    await maybeLoadHistory(force);
+    await maybeLoadHistory(false);
     setProgress("Ready. Scan after a 5-minute candle closes.", null);
   } catch (error) {
     showToast(error.message, true);
-    setProgress("Could not load the F&O list.", null);
+    setProgress(universe.length ? "F&O list loaded. Candle history paused; refresh to resume." : "Could not load the F&O list.", null);
   } finally {
     $("#refresh-universe").disabled = false;
   }
@@ -263,9 +263,14 @@ async function scanNow() {
     setProgress("Scan complete. Next scan after the next 5-minute close.", null);
     if (failedCount) showToast(failedCount + " symbols did not return candle data.", true);
   } catch (error) {
-    if (error.code === "UPSTOX_TOKEN_EXPIRED" || error.code === "UPSTOX_ACCESS_TOKEN_MISSING") {
+    if (error.code === "UPSTOX_TOKEN_EXPIRED" || error.code === "UPSTOX_LOGIN_REQUIRED") {
       stopAutoScan();
-      showToast("Upstox access token expired or missing. Update UPSTOX_ACCESS_TOKEN in Render Environment.", true);
+      $("#connect-upstox").classList.remove("hidden");
+      $("#disconnect-upstox").classList.add("hidden");
+      showToast("Upstox login expired. Click Connect Upstox to sign in again.", true);
+    } else if (error.code === "UPSTOX_RATE_LIMIT") {
+      setProgress("Upstox quota is busy. Cached history is saved; refresh later to resume.", null);
+      showToast("Upstox user quota reached. Wait for its rolling window, then refresh F&O list.", true);
     } else {
       setProgress("Scan could not finish.", null);
       showToast(error.message, true);
@@ -326,6 +331,16 @@ setInterval(updateMarketState, 60000);
 
 updateMarketState();
 requestJSON("/api/auth-status").then((status) => {
-  if (!status.configured) showToast("Set UPSTOX_ACCESS_TOKEN in Render Environment.", true);
+  if (!status.configured) {
+    setProgress("Set the three Upstox OAuth variables in Render Environment.", null);
+    showToast("Set UPSTOX_API_KEY, UPSTOX_API_SECRET and UPSTOX_REDIRECT_URL in Render.", true);
+    return;
+  }
+  if (!status.connected) {
+    setProgress("Click Connect Upstox to sign in.", null);
+    return;
+  }
+  $("#connect-upstox").classList.add("hidden");
+  $("#disconnect-upstox").classList.remove("hidden");
   return loadUniverse();
 }).catch((error) => showToast(error.message, true));
