@@ -25,6 +25,14 @@ function istDate(date = new Date()) {
   return values.year + "-" + values.month + "-" + values.day;
 }
 
+function marketIsOpen(date = new Date()) {
+  const weekday = new Intl.DateTimeFormat("en-US", { timeZone: IST, weekday: "short" }).format(date);
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: IST, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(date);
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  const minute = Number(values.hour) * 60 + Number(values.minute);
+  return weekday !== "Sat" && weekday !== "Sun" && minute >= 555 && minute < 930;
+}
+
 function showToast(message, isError = false) {
   toast.textContent = message;
   toast.classList.toggle("error", isError);
@@ -71,7 +79,8 @@ async function loadUniverse(force = false) {
       new Intl.DateTimeFormat("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: IST }).format(new Date(result.updatedAt));
     scanButton.disabled = !universe.length || scanBusy;
     await maybeLoadHistory(false);
-    setProgress("Ready. Scan after a 5-minute candle closes.", null);
+    setProgress(marketIsOpen() ? "Ready. Scan after a 5-minute candle closes." : "Ready. Scan the latest completed trading session.", null);
+    if (!marketIsOpen()) await scanNow();
   } catch (error) {
     showToast(error.message, true);
     setProgress(universe.length ? "F&O list loaded. Candle history paused; refresh to resume." : "Could not load the F&O list.", null);
@@ -191,11 +200,31 @@ function renderResults(results, fetchedAt, failedCount) {
   $("#signals-table").classList.toggle("hidden", rows.length === 0);
 }
 
+function historicalResponse(cacheByKey) {
+  const nifty = cacheByKey.get(benchmarkKey)?.fiveMinute || [];
+  const last = nifty.at(-1);
+  if (!last) throw new Error("No completed NIFTY trading session in cached history.");
+  const session = istDate(new Date(last.t));
+  const sessionBars = (bars) => (bars || []).filter((bar) => istDate(new Date(bar.t)) === session);
+  return {
+    session,
+    evaluationNow: new Date(Date.parse(last.t) + 6 * 60 * 1000),
+    benchmark: sessionBars(nifty),
+    results: universe.map((stock) => ({
+      symbol: stock.symbol,
+      instrumentKey: stock.instrumentKey,
+      candles: sessionBars(cacheByKey.get(stock.instrumentKey)?.fiveMinute)
+    })),
+    fetchedAt: new Date().toISOString(), failedCount: 0
+  };
+}
+
 async function scanNow() {
   if (scanBusy || !universe.length) return;
+  const live = marketIsOpen();
   const warmingUp = historyLoadedAt && Date.now() - historyLoadedAt < 30 * 60 * 1000;
   const cooldown = warmingUp ? 9.5 * 60 * 1000 : 4.5 * 60 * 1000;
-  if (lastScanAt && Date.now() - lastScanAt < cooldown) {
+  if (live && lastScanAt && Date.now() - lastScanAt < cooldown) {
     showToast("Next scan available in " + Math.ceil((cooldown - (Date.now() - lastScanAt)) / 60000) + " minute(s).");
     return;
   }
@@ -204,29 +233,30 @@ async function scanNow() {
   scanButton.disabled = true;
   try {
     await maybeLoadHistory(false);
-    setProgress("Fetching the current 5-minute candles for " + universe.length + " stocks…", 5);
-    const groups = batches(universe, 50);
-    const scanResponses = new Array(groups.length);
-    await runPool(groups.map((stocks, index) => ({ stocks, index })), 2, async (group) => {
-      scanResponses[group.index] = await requestJSON("/api/intraday", {
-        method: "POST",
-        body: JSON.stringify({
-          stocks: group.stocks,
-          benchmarkKey,
-          includeBenchmark: group.index === 0
-        })
-      });
-    });
-    const response = {
-      results: scanResponses.flatMap((item) => item.results),
-      benchmark: scanResponses.find((item) => item.benchmark?.length)?.benchmark || [],
-      fetchedAt: scanResponses.map((item) => item.fetchedAt).sort().at(-1),
-      failedCount: scanResponses.reduce((sum, item) => sum + (item.failedCount || 0), 0)
-    };
     const history = await getAllHistory();
     const cacheByKey = new Map(history.map((item) => [item.instrumentKey, item]));
+    let response;
+    if (live) {
+      setProgress("Fetching the current 5-minute candles for " + universe.length + " stocks…", 5);
+      const groups = batches(universe, 50);
+      const scanResponses = new Array(groups.length);
+      await runPool(groups.map((stocks, index) => ({ stocks, index })), 2, async (group) => {
+        scanResponses[group.index] = await requestJSON("/api/intraday", {
+          method: "POST",
+          body: JSON.stringify({ stocks: group.stocks, benchmarkKey, includeBenchmark: group.index === 0 })
+        });
+      });
+      response = {
+        results: scanResponses.flatMap((item) => item.results),
+        benchmark: scanResponses.find((item) => item.benchmark?.length)?.benchmark || [],
+        fetchedAt: scanResponses.map((item) => item.fetchedAt).sort().at(-1),
+        failedCount: scanResponses.reduce((sum, item) => sum + (item.failedCount || 0), 0)
+      };
+      if (!response.benchmark.length) response = historicalResponse(cacheByKey);
+    } else response = historicalResponse(cacheByKey);
     const niftyCache = cacheByKey.get(benchmarkKey);
-    const now = new Date(response.fetchedAt);
+    const now = response.evaluationNow || new Date(response.fetchedAt);
+    $("#session-label").textContent = response.session ? "LAST TRADING SESSION · " + response.session : "CURRENT SESSION · " + istDate(now);
     const completed = response.results.filter((row) => row.candles && !row.error);
     const evaluated = [];
     for (let index = 0; index < completed.length; index++) {
@@ -260,7 +290,8 @@ async function scanNow() {
     }
     const failedCount = response.failedCount || response.results.filter((row) => row.error).length;
     renderResults(evaluated, response.fetchedAt, failedCount);
-    setProgress("Scan complete. Next scan after the next 5-minute close.", null);
+    setProgress(response.session ? "Last trading session " + response.session + " scanned from cached candles." :
+      "Scan complete. Next scan after the next 5-minute close.", null);
     if (failedCount) showToast(failedCount + " symbols did not return candle data.", true);
   } catch (error) {
     if (error.code === "UPSTOX_TOKEN_EXPIRED" || error.code === "UPSTOX_LOGIN_REQUIRED") {
@@ -283,7 +314,7 @@ async function scanNow() {
 
 function scheduleAutoScan() {
   clearTimeout(autoTimer);
-  if (!$("#auto-scan").checked) return;
+  if (!$("#auto-scan").checked || !marketIsOpen()) return;
   const interval = historyLoadedAt && Date.now() - historyLoadedAt < 30 * 60 * 1000 ? 10 * 60 * 1000 : 5 * 60 * 1000;
   const delay = interval - (Date.now() % interval) + 1800;
   autoTimer = setTimeout(async () => {
@@ -315,12 +346,7 @@ $("#clear-cache").addEventListener("click", async () => {
 
 function updateMarketState() {
   const now = new Date();
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: IST, hour: "2-digit", minute: "2-digit", hourCycle: "h23"
-  }).formatToParts(now);
-  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
-  const minutes = Number(values.hour) * 60 + Number(values.minute);
-  const marketOpen = minutes >= 555 && minutes < 930 && now.getDay() !== 0 && now.getDay() !== 6;
+  const marketOpen = marketIsOpen(now);
   const element = $("#market-state");
   element.innerHTML = marketOpen ? "<i></i> NSE session" : "<i></i> Market closed";
   element.classList.toggle("offline", !marketOpen);
