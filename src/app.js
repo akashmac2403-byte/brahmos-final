@@ -268,40 +268,33 @@ function notifyNew(items) {
 }
 
 let lastWatch = [];
+// Chartink-style list: the stocks that passed on one closed 5-minute candle (default: the latest one with hits).
 function renderWatchlist(rows) {
   lastWatch = rows;
   const ranker = makeSectorRanker(currentSectorData || {});
-  const cutoff = $("#watch-window")?.value || "09:45";
+  const select = $("#watch-window");
+  const times = [...new Set(rows.flatMap((item) => item.hits.map((hit) => hit.time)))].sort();
+  const wanted = select.value;
+  select.replaceChildren(...[["LATEST", "Latest candle"], ...times.map((t) => [t, t]), ["ALL", "All today"]]
+    .map(([value, label]) => { const o = document.createElement("option"); o.value = value; o.textContent = label; return o; }));
+  select.value = [...select.options].some((o) => o.value === wanted) ? wanted : "LATEST";
+  const pick = select.value === "LATEST" ? times.at(-1) : select.value;
+  const list = [];
+  for (const item of rows) for (const hit of item.hits) {
+    if (pick === "ALL" ? hit === item.hits[0] : hit.time === pick) list.push({ symbol: item.symbol, hit });
+  }
+  list.sort((a, b) => a.hit.time.localeCompare(b.hit.time) || a.symbol.localeCompare(b.symbol));
   const body = $("#watch-body");
   body.replaceChildren();
-  const list = rows.map((item) => ({ ...item, hits: item.hits.filter((hit) => cutoff === "ALL" || hit.time <= cutoff) }))
-    .filter((item) => item.hits.length)
-    .map((item) => ({ ...item, first: item.hits[0],
-      secAt: ranker(item.symbol, "BUY", item.hits[0].candleTime),
-      secNow: ranker(item.symbol, "BUY", item.lastCandleTime) }))
-    .sort((a, b) => a.first.time.localeCompare(b.first.time) || (a.secAt?.rank ?? 99) - (b.secAt?.rank ?? 99));
-  const secTxt = (sec) => sec ? "#" + sec.rank + " / " + sec.of + "  (" + (sec.change > 0 ? "+" : "") + sec.change.toFixed(2) + "%)" : "—";
-  const secCls = (sec) => !sec ? "" : sec.change <= 0 ? "sector sector-against" : sec.rank <= 5 ? "sector sector-top" : "sector";
-  for (const item of list) {
+  for (const { symbol, hit } of list) {
     const row = document.createElement("tr");
-    if (item.signals.length) row.classList.add("row-watch-signal");
-    setCell(row, item.symbol, "symbol");
-    setCell(row, item.secAt?.label || item.secNow?.label || "—", "sector");
-    const at = setCell(row, secTxt(item.secAt), secCls(item.secAt));
-    at.title = "Sector rank among gaining sectors at the first scan candle (1 = top gainer).";
-    setCell(row, secTxt(item.secNow), secCls(item.secNow));
-    setCell(row, item.first.time);
-    const times = setCell(row, item.hits.map((hit) => hit.time).join(" · "));
-    times.title = "Every closed 5-minute candle that passed all 6 rules (Chartink time = candle start).";
-    setCell(row, signed(item.first.chg, "%"), tone(item.first.chg));
-    setCell(row, item.first.volX.toFixed(1) + "x");
-    setCell(row, price(item.ltp));
-    setCell(row, signed(item.chgNow, "%"), tone(item.chgNow));
-    const sig = item.signals.map((e) => (e.strategy || "BRAHMOS") + " " + e.time).join(", ");
-    setCell(row, sig || "—", sig ? "positive" : "muted");
+    setCell(row, symbol, "symbol");
+    const sec = ranker(symbol, "BUY", hit.candleTime);
+    setCell(row, sec ? sec.label + "  #" + sec.rank : "—", sec ? (sec.change <= 0 ? "sector sector-against" : sec.rank <= 5 ? "sector sector-top" : "sector") : "sector");
+    setCell(row, hit.time);
     body.appendChild(row);
   }
-  $("#watch-meta").textContent = list.length + " stocks · " + list.filter((item) => item.signals.length).length + " with a BUY signal";
+  $("#watch-meta").textContent = list.length + " stocks" + (pick && pick !== "ALL" ? " · " + pick + " candle" : "");
   $("#watch-table").classList.toggle("hidden", list.length === 0);
   $("#watch-empty").classList.toggle("hidden", list.length > 0);
 }
@@ -542,8 +535,7 @@ async function scanNow() {
       const entries = applyDayLimits([...evaluation, ...s1], row.candles);
       const watch = evaluateWatchlist({ dailyBars: cache.daily, historicalFiveMinute: cache.fiveMinute,
         currentFiveMinute: row.candles, now });
-      if (watch?.hits.length) watchRows.push({ symbol: row.symbol, ...watch,
-        signals: entries.filter((e) => e.side === "BUY" && e.candleTime && !["MASTER", "ARMED"].includes(e.status)) });
+      if (watch?.hits.length) watchRows.push({ symbol: row.symbol, ...watch });
       const sessionNow = mergeBars([], row.candles);
       const ltp = sessionNow.at(-1)?.c;
       const compress = dailyCompression(cache.daily, istDate(now));
@@ -634,11 +626,7 @@ $("#alerts").addEventListener("change", async () => {
   try { localStorage.setItem("brahmosAlertsOn", $("#alerts").checked ? "1" : "0"); } catch {}
 });
 try { if (localStorage.getItem("brahmosAlertsOn") === "1") $("#alerts").checked = true; } catch {}
-$("#watch-window").addEventListener("change", () => {
-  try { localStorage.setItem("brahmosWatchWindow", $("#watch-window").value); } catch {}
-  renderWatchlist(lastWatch);
-});
-try { const saved = localStorage.getItem("brahmosWatchWindow"); if (saved) $("#watch-window").value = saved; } catch {}
+$("#watch-window").addEventListener("change", () => renderWatchlist(lastWatch));
 $("#show-all").addEventListener("change", () => {
   if (lastRender) renderResults(lastRender.results, lastRender.fetchedAt, lastRender.failedCount);
 });

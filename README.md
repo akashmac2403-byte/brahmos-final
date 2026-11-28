@@ -23,19 +23,19 @@ The **three required variables are UPSTOX_API_KEY, UPSTOX_API_SECRET, and UPSTOX
 
 Upstox official references: [token generation](https://upstox.com/developer/api-documentation/get-token/), [5-minute candles](https://upstox.com/developer/api-documentation/v3/get-intra-day-candle-data/), [historical candles](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/), [instrument master](https://upstox.com/developer/api-documentation/instruments/), [rate limits](https://upstox.com/developer/api-documentation/rate-limiting/).
 
-## What's new in v1.7 — morning watchlist scanner
+## What's new in v1.7.1 — Chartink watchlist panel
 
-- New **Watchlist scanner** table above the signal board. It runs your Chartink rules on every closed 5-minute candle (no extra Upstox calls — same scan data):
-  1. Close > daily EMA 20 (today's close = current price)
-  2. Volume > 2 × average of the last 20 five-minute candles
-  3. Close > highest daily high of the last 5 days, as of the previous candle (today's running high included)
+- **Watchlist scanner** panel above the signal board: only stock names, like Chartink, with each stock's sector + gainer rank (#1 = top gaining sector) and the candle time.
+- **Candle** selector: Latest candle (default), any candle of today, or All today (each stock once, at its first hit). Times follow Chartink: "09:25" = the 09:25 candle, ready at about 9:30.
+- Logic = your Chartink screener, with "Daily" fields read the way Chartink does on the 5-minute timeframe:
+  1. Close > EMA 20 of 5-minute closes
+  2. Volume > 2 × average volume of the last 20 five-minute candles
+  3. Close > today's high up to the previous candle (09:15 candle: yesterday's high)
   4. Close ≥ candle High × 0.95
   5. Close > Open
   6. Close > previous 5-minute close
-- Each row shows the stock's **sector**, the sector's **gainer rank** at the first scan candle and now (#1 = top gaining sector, out of 17), first scan time, every candle that passed, % change, volume multiple, LTP, and any **Brahmos / S1 BUY signal** on that stock. Rows with a Pine BUY signal are green.
-- **Candles till** selector (09:20 … full day, default 09:45). Times follow Chartink: "09:20" = the 09:20 candle, ready at about 9:25.
-- Backtest Oct 20–Nov 27 (cash data): 09:20 candle ≈ 6 stocks/day, 25% of them finish in the day's top 10; Pine BUY signals on watchlist stocks averaged +0.33R vs +0.15R elsewhere.
-- Data is NSE cash (Upstox NSE_EQ), not futures, so a few volume-based hits can differ from Chartink's futures scan.
+- Checked against your Chartink lists: 26 Nov 09:20 (8 of 8) and 27 Nov 09:25 (11 of 11 stocks in the data) matched; a few extra stocks can appear because the scanner uses NSE cash volume, not futures.
+- No extra Upstox calls. Sector map now also covers ANANDRATHI, COCHINSHIP, BEML, NAVINFLUOR, DEEPAKNTR.
 
 ## What's new in v1.6.2
 
