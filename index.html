@@ -59,7 +59,7 @@
 
         <section class="results-section">
           <div class="section-title">
-            <div><div id="session-label" class="eyebrow">LATEST TRADING SESSION</div><h2>Signal board <small class="view-tag">Brahmos + S1 · early · armed</small></h2></div>
+            <div><div id="session-label" class="eyebrow">LATEST TRADING SESSION</div><h2>Signal board <small class="view-tag">Trade plan · EARLY · A+ · S1 OPEN</small></h2></div>
             <div class="board-tools">
               <div class="tool-row"><label class="toggle"><input id="alerts" type="checkbox" /><span class="toggle-track"></span><span>Alerts + sound</span></label><label class="toggle"><input id="show-all" type="checkbox" /><span class="toggle-track"></span><span>Show all signals</span></label></div>
               <span id="results-meta" class="muted">No scan yet</span>
@@ -97,7 +97,7 @@
           <div class="settings-body">
             <p>Entries follow the latest attached Brahmos FINAL Pine defaults: Brahmos opening setup and confirmation, plus independent S1 master-volume breakout, next-bar structure, trigger and backtested filters. Both share the 3-trade / 2-stop daily limits. Quantity uses ₹1,000 risk per trade.</p>
             <p>CURRENT is the latest 5-minute close from the most recent scan; % FROM ENTRY and P&amp;L (R) are direction-adjusted (green = in profit, red = in loss). LIVE follows the plan from the candles after the signal: Brahmos books 50% at T1 then moves the stop to entry; S1 holds full quantity to T2. A+ and caution tags come from a 50-session backtest of this same engine and are guidance, not guarantees.</p>
-            <p>Default board: ★ A+ (Brahmos + S1 both passed), ⚠ S1 FILTERED, ⚡ EARLY (Brahmos signal while a same-side 2-star S1 master that passes the S1 filters has already closed) and ⏳ S1 ARMED (S1 waiting for its trigger on a stock that already has a same-side Brahmos signal; the trigger price can be used for a stop order). EARLY and ARMED are early views and were not separately backtested. For 5-minute scans from 09:20, open and connect the scanner by about 08:40 so the history download finishes before the market opens.</p>
+            <p>Default board = v1.5 trade plan (backtest: 212 F&amp;O stocks, 39 sessions, after costs about +0.43R a trade, max drawdown 1.8R). TAKE rows: ⚡ EARLY (Brahmos signal while a same-side 2-star S1 master that passes the S1 filters has already closed; Brahmos exits), ★ A+ (S1 row of a Brahmos + S1 pair when you are not already in through EARLY; full quantity to T2) and 🚀 S1 OPEN (S1 signal on the 09:25 candle; full quantity to T2). Max 4 new trades a day, one per stock. ⏳ S1 ARMED gives the trigger for a stop order. Plain Brahmos, ⚠ S1 FILTERED (now in the lower panel as watch only) and S1 signals after 09:25 are not taken. Click Scan now by about 08:40 to download history, then switch on Auto scan: it waits and scans at 09:20, then every 5 minutes.</p>
             <p>PRIME and RES markers are excluded from the entry board: PRIME is a runner confirmation and RES is a watch marker in the source indicator.</p>
             <button id="clear-cache" class="button button-quiet">Clear local candle cache</button>
           </div>

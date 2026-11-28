@@ -23,6 +23,24 @@ The **three required variables are UPSTOX_API_KEY, UPSTOX_API_SECRET, and UPSTOX
 
 Upstox official references: [token generation](https://upstox.com/developer/api-documentation/get-token/), [5-minute candles](https://upstox.com/developer/api-documentation/v3/get-intra-day-candle-data/), [historical candles](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/), [instrument master](https://upstox.com/developer/api-documentation/instruments/), [rate limits](https://upstox.com/developer/api-documentation/rate-limiting/).
 
+## What's new in v1.5 — trade plan from the full backtest
+
+Backtest: scanner engine on Yahoo 5-minute data, 212 F&O stocks, 39 sessions (30 Sep – 27 Nov 2026), about 0.06% round-trip cost and slippage included.
+
+| Board rule | Trades | T1 hit | Net R / trade |
+|---|---|---|---|
+| Old: every Brahmos signal | 153 | 63% | +0.20 |
+| ⚡ EARLY (Brahmos row) | 44 | 68% | +0.27 |
+| ★ A+ (S1 row of the pair) | 40 | 67% | +0.69 |
+| 🚀 S1 OPEN (09:25 S1 signal) | 99 | 57% | +0.46 |
+| ⚠ S1 FILTERED (amber) | 48 | 56% | +0.04 → removed |
+| S1 signals after 09:25 | 138 | 42% | ≈ 0 → removed |
+| **v1.5 plan combined, one trade per stock** | **130 (3.3/day)** | **62%** | **+0.43, max drawdown 1.8R** |
+
+- Only TAKE rows count in NET R and alerts. Max 4 new trades a day, one per stock.
+- Amber rows moved to the lower panel as watch only.
+- Auto scan can be switched on before the open; it waits and scans at 09:20:02.
+
 ## What's new in v1.4
 
 - **⚡ EARLY · S1 MASTER READY** — a Brahmos SIGNAL is tagged the moment it closes if a same-side S1 master candle (2+ stars, passing the S1 gap/time/NIFTY-or-RS filters) has already closed that session. In the 50-session backtest, 31 of the 40 Brahmos + S1 pairs already had their S1 master by the Brahmos candle, so this shows most pairs 5-15 minutes earlier. Not separately backtested.

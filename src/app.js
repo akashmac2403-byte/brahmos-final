@@ -216,7 +216,7 @@ function liveClass(state) {
 
 let lastRender = null;
 
-// Browser notification + short beep for new A+, EARLY and ARMED rows (once per row per day).
+// Browser notification + short beep for new TAKE rows (EARLY, A+, S1 OPEN) and ARMED rows (once per row per day).
 function notifyNew(items) {
   if (!$("#alerts")?.checked) return;
   let seen = {};
@@ -225,7 +225,7 @@ function notifyNew(items) {
   if (seen.day !== today) seen = { day: today, keys: [] };
   const fresh = [];
   for (const item of items) {
-    const kind = item.status === "ARMED" ? "ARMED" : item.confluence === "confirmed" ? "A+" : "EARLY";
+    const kind = item.kind === "ARMED" ? "ARMED" : item.kind === "APLUS" ? "A+" : item.kind === "OPEN" ? "S1 OPEN" : "EARLY";
     const key = [item.symbol, item.side, item.strategy, kind].join("|");
     if (seen.keys.includes(key)) continue;
     seen.keys.push(key);
@@ -272,11 +272,42 @@ function renderResults(results, fetchedAt, failedCount) {
   const blockedBody = $("#blocked-body");
   body.replaceChildren();
   blockedBody.replaceChildren();
-  rows.sort((a, b) => Date.parse(a.candleTime) - Date.parse(b.candleTime));
-  // Default view: only Brahmos + S1 agreement rows (green A+ and amber S1 FILTERED).
-  const inView = (item) => showAll || Boolean(item.confluence) || item.early || item.status === "ARMED" || Number.isFinite(item.armedPending);
-  const active = rows.filter((item) => item.status !== "BLOCKED" && inView(item));
-  const blocked = rows.filter((item) => item.status === "BLOCKED" && inView(item));
+  const offsetOf = (item) => {
+    const d = new Date(Date.parse(item.candleTime) + 330 * 60000);
+    return d.getUTCHours() * 60 + d.getUTCMinutes() - 555;
+  };
+  rows.sort((a, b) => Date.parse(a.candleTime) - Date.parse(b.candleTime) || (a.strategy === "BRAHMOS" ? -1 : 1));
+  // v1.5 trade plan (backtest 212 F&O stocks, 39 sessions): take only
+  //   ⚡ EARLY  - Brahmos SIGNAL with a same-side 2-star S1 master already closed (entry at Brahmos candle)
+  //   ★ A+      - S1 row of a Brahmos + S1 pair, unless already in via EARLY (entry at S1 candle)
+  //   🚀 S1 OPEN - S1 signal on the 09:25 candle (opening breakout)
+  // Plain Brahmos, amber pairs and later S1 signals are not taken. Max 4 new trades a day, one per stock.
+  const MAX_TRADES = 4;
+  const taken = new Set();
+  let takeCount = 0;
+  for (const item of rows) {
+    item.kind = null; item.take = undefined; item.skipReason = undefined;
+    if (item.status === "ARMED") { item.kind = "ARMED"; continue; }
+    const isS1 = item.strategy === "S1" && (item.status === "SIGNAL" || item.status === "CONFIRMS");
+    if (item.strategy === "BRAHMOS" && item.status === "SIGNAL" && item.early) item.kind = "EARLY";
+    else if (isS1 && item.confluence === "confirmed") item.kind = "APLUS";
+    else if (isS1 && offsetOf(item) < 15) item.kind = "OPEN";
+    else if (item.strategy === "BRAHMOS" && item.status === "SIGNAL" && item.confluence === "confirmed") item.kind = "APLUS_INFO";
+    else if (item.strategy === "BRAHMOS" && item.status === "SIGNAL" && item.confluence === "filtered") item.kind = "AMBER";
+    if (!["EARLY", "APLUS", "OPEN"].includes(item.kind)) continue;
+    const key = item.symbol + "|" + dayOf(item);
+    if (taken.has(key)) { item.take = false; item.skipReason = "Already in this stock"; continue; }
+    if (takeCount >= MAX_TRADES) { item.take = false; item.skipReason = "Day limit: " + MAX_TRADES + " trades"; continue; }
+    taken.add(key);
+    takeCount++;
+    item.take = true;
+  }
+  const inView = (item) => showAll || ["EARLY", "APLUS", "OPEN", "ARMED", "APLUS_INFO"].includes(item.kind);
+  const active = rows.filter((item) => item.status !== "BLOCKED" && item.kind !== "AMBER" && inView(item));
+  const blocked = rows.filter((item) => (item.status === "BLOCKED" && (showAll || item.confluence)) || item.kind === "AMBER");
+  for (const item of blocked) if (item.kind === "AMBER") {
+    item.reasons = ["S1 was filtered on this stock. Backtest: Brahmos with a filtered S1 = 56% T1, about +0.04R a trade after costs. Not traded."];
+  }
   const alertKeys = [];
   for (const item of active) {
     const row = document.createElement("tr");
@@ -285,18 +316,28 @@ function renderResults(results, fetchedAt, failedCount) {
     setCell(row, item.side, "side " + sideClass);
     setCell(row, item.symbol, "symbol");
     setCell(row, item.strategy || "BRAHMOS");
-    if (!item.confluence && item.early) row.classList.add("confluence-early");
     if (item.status === "ARMED") row.classList.add("row-armed");
-    const tag = item.status === "ARMED" ? "⏳ S1 ARMED · " + (item.side === "BUY" ? "ABOVE " : "BELOW ") + price(item.entry) :
-      item.confluence === "confirmed" ? "★ A+ BRAHMOS + S1" :
-      item.confluence === "filtered" ? "⚠ S1 FILTERED" : item.early ? "⚡ EARLY · S1 MASTER READY" :
+    if (item.kind === "EARLY") row.classList.add("confluence-early");
+    if (item.kind === "OPEN") row.classList.add("row-open");
+    if (item.take === false || item.kind === "APLUS_INFO") row.classList.add("row-info");
+    const takeText = item.take ? " · TAKE" : item.take === false ? " · SKIP" : "";
+    const tag = item.kind === "ARMED" ? "⏳ S1 ARMED · " + (item.side === "BUY" ? "ABOVE " : "BELOW ") + price(item.entry) :
+      item.kind === "EARLY" ? (item.confluence === "confirmed" ? "⚡ EARLY → ★ A+ · HOLD RUNNER" : "⚡ EARLY" + takeText) :
+      item.kind === "APLUS" ? (item.skipReason === "Already in this stock" ? "★ A+ CONFIRMS · HOLD RUNNER" : "★ A+ BRAHMOS + S1" + takeText) :
+      item.kind === "OPEN" ? "🚀 S1 OPEN · 09:25" + takeText :
+      item.kind === "APLUS_INFO" ? "★ A+ · ENTRY ON S1 ROW" :
+      item.confluence === "filtered" ? "⚠ S1 FILTERED" :
       Number.isFinite(item.armedPending) ? "⏳ S1 PENDING · " + price(item.armedPending) : "—";
-    const agreement = setCell(row, tag + (item.confluence && item.early ? " ⚡" : ""), item.status === "ARMED" ? "agreement agreement-armed" :
-      item.confluence ? "agreement agreement-" + item.confluence : item.early ? "agreement agreement-early" : "");
-    if (item.early) agreement.title = "At the Brahmos candle a same-side 2-star S1 master (passing S1 filters) had already closed. Early view of a likely Brahmos + S1 pair. Not separately backtested.";
-    if (item.status === "ARMED") agreement.title = (item.reasons || []).join("; ") + ". Brahmos already signalled this side. A stop order at the trigger fills earlier than the 5-minute close used in the backtest.";
-    if (item.confluence === "confirmed") agreement.title = "Backtest (206 stocks, 50 sessions): Brahmos + S1 same side = 77.5% T1 hit, 65% T2 hit. Hold the runner to T2.";
-    if (item.confluence === "filtered") agreement.title = "Backtest: Brahmos with a filtered S1 = 51% T1 hit. Caution: smaller size or book fully at T1.";
+    const tagClass = item.kind === "ARMED" ? "agreement agreement-armed" : item.kind === "EARLY" ? "agreement agreement-early" :
+      item.kind === "OPEN" ? "agreement agreement-open" : item.confluence ? "agreement agreement-" + item.confluence : "";
+    const agreement = setCell(row, tag, tagClass);
+    agreement.title =
+      item.kind === "EARLY" ? "Brahmos signal while a same-side 2-star S1 master had already closed. Backtest (212 stocks, 39 sessions): 68% T1, about +0.27R a trade after costs. Plan: 50% at T1, stop to entry, rest at T2." :
+      item.kind === "APLUS" ? "S1 confirmed a Brahmos signal on this stock. Backtest: S1 row of a Brahmos + S1 pair = 67% T1, about +0.69R a trade. Plan: full quantity to T2." :
+      item.kind === "OPEN" ? "S1 signal on the 09:25 candle: the 09:15 candle closed across YH / 52-week high with volume. Backtest: 57% T1, 60% win, about +0.46R a trade, positive in every half-month. Plan: full quantity to T2." :
+      item.kind === "APLUS_INFO" ? "Brahmos + S1 agree, but the Brahmos candle was not EARLY. Take the S1 row instead; this row is for reference." :
+      item.kind === "ARMED" ? (item.reasons || []).join("; ") + ". Brahmos already signalled this side. Buy-stop at the trigger: 20 fills in the backtest, 65% T1." : "";
+    if (item.take === false) agreement.title = item.skipReason + ". " + agreement.title;
     setCell(row, item.setup);
     setCell(row, item.time);
     setCell(row, price(item.entry));
@@ -314,11 +355,13 @@ function renderResults(results, fetchedAt, failedCount) {
     setCell(row, Number.isFinite(item.rvol) ? item.rvol.toFixed(2) + "x" : "—", "numeric");
     setCell(row, item.strategy === "S1" ? (item.stars + " ★") :
       Number.isFinite(item.score) ? Math.round(item.score) + " / 100" : "—", "numeric");
-    setCell(row, item.status === "CONFIRMS" ? "no add" : Number.isFinite(item.quantity) ? item.quantity : "—", "numeric");
-    const statusCell = setCell(row, item.status, item.status === "SIGNAL" ? "badge badge-good" : "badge badge-muted");
+    setCell(row, item.take ? (Number.isFinite(item.quantity) ? item.quantity : "—") : item.kind === "ARMED" ? (Number.isFinite(item.quantity) ? item.quantity : "—") : "no add", "numeric");
+    const statusText = item.take ? "TAKE" : item.kind === "ARMED" ? "ARMED" : item.take === false ? "SKIP" : item.kind === "APLUS_INFO" ? "INFO" : item.status;
+    const statusCell = setCell(row, statusText, item.take ? "badge badge-good" : "badge badge-muted");
+    if (item.take === false) statusCell.title = item.skipReason;
     if (item.reasons?.length) statusCell.title = item.reasons.join("; ");
     body.appendChild(row);
-    if (item.status === "ARMED" || item.confluence === "confirmed" || item.early) alertKeys.push(item);
+    if (item.take || item.kind === "ARMED") alertKeys.push(item);
   }
   for (const item of blocked) {
     const row = document.createElement("tr");
@@ -339,8 +382,8 @@ function renderResults(results, fetchedAt, failedCount) {
     setCell(row, (item.reasons || []).join("; ") || "—", "reason");
     blockedBody.appendChild(row);
   }
-  const closedR = active.filter((item) => item.status === "SIGNAL" && Number.isFinite(item.realizedR));
-  const openR = active.filter((item) => item.status === "SIGNAL" && item.realizedR == null && Number.isFinite(item.pnlR));
+  const closedR = active.filter((item) => item.take && Number.isFinite(item.realizedR));
+  const openR = active.filter((item) => item.take && item.realizedR == null && Number.isFinite(item.pnlR));
   const netR = closedR.reduce((sum, item) => sum + item.realizedR, 0) + openR.reduce((sum, item) => sum + item.pnlR, 0);
   const netEl = $("#net-r");
   netEl.textContent = (active.length ? signed(netR, "R") : "—");
@@ -350,8 +393,8 @@ function renderResults(results, fetchedAt, failedCount) {
   $("#blocked-meta").textContent = blocked.length ? blocked.length + " blocked setups · hover a row for detail" : "No blocked setups in this scan.";
   $("#blocked-table").classList.toggle("hidden", blocked.length === 0);
   $("#blocked-empty").classList.toggle("hidden", blocked.length > 0);
-  const buys = active.filter((item) => item.side === "BUY" && item.status === "SIGNAL").length;
-  const sells = active.filter((item) => item.side === "SELL" && item.status === "SIGNAL").length;
+  const buys = active.filter((item) => item.side === "BUY" && item.take).length;
+  const sells = active.filter((item) => item.side === "SELL" && item.take).length;
   $("#buy-count").textContent = buys;
   $("#sell-count").textContent = sells;
   $("#last-scan").textContent = new Intl.DateTimeFormat("en-IN", {
@@ -359,13 +402,13 @@ function renderResults(results, fetchedAt, failedCount) {
   }).format(new Date(fetchedAt));
   $("#scan-caption").textContent = rows.length + " entry candidates · " + failedCount + " candles unavailable";
   $("#results-meta").textContent = active.length
-    ? (showAll ? "All signals · " : "Agreement only · ") + active.length + " entries · " + agreements.confirmed + " confirmed Brahmos + S1 · " + agreements.filtered + " S1 filtered. Hover status for details."
+    ? (showAll ? "All signals · " : "Trade plan only · ") + takeCount + " of " + MAX_TRADES + " trades used · " + agreements.confirmed + " Brahmos + S1 pairs · " + agreements.filtered + " S1 filtered (watch only). Hover a tag for the backtest."
     : "No entry signals in the current session.";
   $("#empty-state").classList.toggle("hidden", active.length > 0);
   if (active.length === 0) {
-    $("#empty-state").querySelector("strong").textContent = showAll ? "No Brahmos FINAL or S1 signals" : "No Brahmos + S1 agreement yet";
+    $("#empty-state").querySelector("strong").textContent = showAll ? "No Brahmos FINAL or S1 signals" : "No trade-plan signal yet";
     $("#empty-state").querySelector("p").textContent = showAll ? "No confirmed entries passed the strategy conditions in this scan." :
-      "A row appears when a Brahmos signal and an S1 setup fire on the same stock, same side, same session. Turn on Show all signals to see every entry.";
+      "Rows appear for ⚡ EARLY, ★ A+ (Brahmos + S1) and 🚀 S1 OPEN (09:25). Turn on Show all signals to see every entry.";
   }
   $("#signals-table").classList.toggle("hidden", active.length === 0);
 }
@@ -496,13 +539,33 @@ async function scanNow() {
 
 function scheduleAutoScan() {
   clearTimeout(autoTimer);
-  if (!$("#auto-scan").checked || !marketIsOpen()) return;
+  if (!$("#auto-scan").checked) return;
+  if (!marketIsOpen()) {
+    const untilFirst = msUntilFirstScan();
+    if (untilFirst > 0) {
+      autoTimer = setTimeout(async () => {
+        if ($("#auto-scan").checked) await scanNow();
+        scheduleAutoScan();
+      }, untilFirst);
+    }
+    return;
+  }
   const interval = historyLoadedAt && Date.now() - historyLoadedAt < 30 * 60 * 1000 ? 10 * 60 * 1000 : 5 * 60 * 1000;
   const delay = interval - (Date.now() % interval) + 1800;
   autoTimer = setTimeout(async () => {
     if ($("#auto-scan").checked) await scanNow();
     scheduleAutoScan();
   }, delay);
+}
+
+// Before 09:20 IST on a weekday: ms until 09:20:02 (first closed 5-minute candle), else 0.
+function msUntilFirstScan(date = new Date()) {
+  const weekday = new Intl.DateTimeFormat("en-US", { timeZone: IST, weekday: "short" }).format(date);
+  if (weekday === "Sat" || weekday === "Sun") return 0;
+  const ist = new Date(date.getTime() + 330 * 60000);
+  const secs = ist.getUTCHours() * 3600 + ist.getUTCMinutes() * 60 + ist.getUTCSeconds();
+  const target = 9 * 3600 + 20 * 60 + 2;
+  return secs < target ? (target - secs) * 1000 : 0;
 }
 
 function stopAutoScan() {

@@ -146,3 +146,9 @@ td.agreement-early { color: #6ff0e6; font-weight: 800; }
 tbody tr.row-armed td { background: #1a2433; border-top-color: #3b5a85; }
 tbody tr.row-armed td:first-child { box-shadow: inset 4px 0 #7fb0ff; }
 td.agreement-armed { color: #9cc3ff; font-weight: 800; }
+
+/* v1.5 trade plan */
+tbody tr.row-open td { background: #2a2614; border-top-color: #8a7a2f; }
+tbody tr.row-open td:first-child { box-shadow: inset 4px 0 #ffd65c; }
+td.agreement-open { color: #ffd65c; font-weight: 800; }
+tbody tr.row-info td { opacity: 0.62; }
