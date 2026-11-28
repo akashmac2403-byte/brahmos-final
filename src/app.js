@@ -198,6 +198,20 @@ function tradeState(item, bars) {
   return out;
 }
 
+// Previous-day compression tag (info only): NR7 / NR4 / INSIDE day.
+// Backtest Oct-Nov: v1.6 TAKE trades on such days averaged about +0.48R vs +0.25R on other days.
+function dailyCompression(daily, today) {
+  const prior = (daily || []).filter((bar) => istDate(new Date(bar.t)) < today);
+  if (prior.length < 8) return "";
+  const range = (bar) => bar.h - bar.l;
+  const prev = prior.at(-1);
+  const before = prior.at(-2);
+  if (range(prev) <= Math.min(...prior.slice(-7).map(range))) return "NR7";
+  if (range(prev) <= Math.min(...prior.slice(-4).map(range))) return "NR4";
+  if (prev.h <= before.h && prev.l >= before.l) return "INSIDE";
+  return "";
+}
+
 function pct(value) {
   if (!Number.isFinite(value)) return "—";
   return (value > 0 ? "+" : "") + value.toFixed(2) + "%";
@@ -307,7 +321,8 @@ function renderResults(results, fetchedAt, failedCount) {
       item.kind === "APLUS_INFO" ? "Brahmos + S1 agree, but the Brahmos candle was not EARLY. Take the S1 row instead; this row is for reference." :
       item.kind === "ARMED" ? (item.reasons || []).join("; ") + ". Brahmos already signalled this side. Buy-stop at the trigger: 20 fills in the backtest, 65% T1." : "";
     if (item.take === false) agreement.title = item.skipReason + ". " + agreement.title;
-    setCell(row, item.setup);
+    const setupCell = setCell(row, item.setup + (item.compress ? " · 📦 " + item.compress : ""));
+    if (item.compress) setupCell.title = "Previous day was " + item.compress + " (daily compression). Backtest: TAKE trades on such days averaged about +0.48R vs +0.25R. Info only, not a filter.";
     const secCell = setCell(row, sectorText(item), item.sector ? (item.sector.change > 0 ? (item.sector.rank <= 3 ? "sector sector-top" : "sector") : "sector sector-against") : "sector");
     secCell.title = item.sector ? "Sector index move vs previous close, in the trade direction, at this candle. Rank " + item.sector.rank + " of " + item.sector.of + " sectors." : "No sector data for this stock.";
     setCell(row, item.time);
@@ -486,9 +501,11 @@ async function scanNow() {
       const entries = applyDayLimits([...evaluation, ...s1], row.candles);
       const sessionNow = mergeBars([], row.candles);
       const ltp = sessionNow.at(-1)?.c;
+      const compress = dailyCompression(cache.daily, istDate(now));
       for (const entry of entries) {
         if (!entry.candleTime) continue;
         entry.ltp = ltp;
+        entry.compress = compress;
         if (entry.status === "MASTER" || entry.status === "ARMED") continue;
         Object.assign(entry, tradeState(entry, sessionNow));
       }

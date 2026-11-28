@@ -66,9 +66,11 @@ export function applyPlan(results, { maxTrades = PLAN_MAX_TRADES, sectorOf = nul
       item.skipReason = "Sector against trade (" + sector.label + " " + (sector.change > 0 ? "+" : "") + sector.change.toFixed(2) + "% in trade direction)";
       continue;
     }
-    if (takeCount >= maxTrades) { item.take = false; item.skipReason = "Day limit: " + maxTrades + " trades"; continue; }
+    // Half-size 1-star rows do not use up the day limit (backtest: letting them take slots blocked better later trades).
+    const counts = item.kind !== "S1_1STAR";
+    if (counts && takeCount >= maxTrades) { item.take = false; item.skipReason = "Day limit: " + maxTrades + " trades"; continue; }
     taken.add(key);
-    takeCount++;
+    if (counts) takeCount++;
     item.take = true;
     item.halfSize = item.kind === "S1_1STAR";
   }

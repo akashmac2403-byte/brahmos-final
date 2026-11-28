@@ -23,6 +23,16 @@ The **three required variables are UPSTOX_API_KEY, UPSTOX_API_SECRET, and UPSTOX
 
 Upstox official references: [token generation](https://upstox.com/developer/api-documentation/get-token/), [5-minute candles](https://upstox.com/developer/api-documentation/v3/get-intra-day-candle-data/), [historical candles](https://upstox.com/developer/api-documentation/v3/get-historical-candle-data/), [instrument master](https://upstox.com/developer/api-documentation/instruments/), [rate limits](https://upstox.com/developer/api-documentation/rate-limiting/).
 
+## What's new in v1.6.2
+
+- 🏭 1★ (half-size) rows no longer use up the 10-trade day limit. Backtest Oct–Nov: +78.3R → +90.8R, same 4.9R max drawdown, because 1★ rows were blocking better trades later in the day.
+
+## What's new in v1.6.1
+
+- SETUP shows 📦 NR7 / NR4 / INSIDE when the previous daily candle was compressed. Info only.
+- Tested as its own setup (daily NR4/NR7/inside or tight 5-day range + 5-minute PDH/PDL or 5/10-day swing breakout with same-time RVOL >= 2): about +0.04 to +0.14R a trade, often negative in October, so it is not a TAKE rule.
+- As a tag on v1.6 TAKE trades it helped in both months: Oct +0.56R vs +0.21R, Nov +0.41R vs +0.29R per trade.
+
 ## What's new in v1.6 — sector filter, 1★ + sector, 10 trades a day
 
 Backtest Oct–Nov 2026 (Yahoo 5-minute data, 227 F&O stocks, 38 sessions, 0.06% cost):
