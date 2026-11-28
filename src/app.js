@@ -1,0 +1,331 @@
+import { evaluateBrahmos } from "./strategy.js";
+import { evaluateS1, applyDayLimits } from "./s1.js";
+import { clearAll, getAllHistory, saveHistoryBatch } from "./store.js";
+
+const $ = (selector) => document.querySelector(selector);
+const scanButton = $("#scan-button");
+const progressText = $("#progress-text");
+const progressBar = $("#progress-bar");
+const toast = $("#toast");
+
+let universe = [];
+let benchmarkKey = "NSE_INDEX|Nifty 50";
+let scanBusy = false;
+let autoTimer = null;
+let lastScanAt = 0;
+let historyLoadedAt = 0;
+let toastTimer = null;
+const IST = "Asia/Kolkata";
+
+function istDate(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: IST, year: "numeric", month: "2-digit", day: "2-digit"
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return values.year + "-" + values.month + "-" + values.day;
+}
+
+function showToast(message, isError = false) {
+  toast.textContent = message;
+  toast.classList.toggle("error", isError);
+  toast.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.classList.add("hidden"), 5200);
+}
+
+function setProgress(message, percent) {
+  progressText.textContent = message;
+  if (typeof percent === "number") {
+    progressBar.classList.remove("hidden");
+    progressBar.style.setProperty("--progress", Math.max(3, Math.min(100, percent)) + "%");
+  } else {
+    progressBar.classList.add("hidden");
+  }
+}
+
+async function requestJSON(url, options = {}) {
+  const response = await fetch(url, {
+    credentials: "same-origin",
+    ...options,
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) }
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(data.message || data.error || "Request failed (" + response.status + ")");
+    error.status = response.status;
+    error.code = data.error;
+    throw error;
+  }
+  return data;
+}
+
+async function loadUniverse(force = false) {
+  $("#refresh-universe").disabled = true;
+  setProgress("Loading active NSE F&O instruments…", 4);
+  try {
+    const result = await requestJSON("/api/universe");
+    universe = result.stocks;
+    benchmarkKey = result.benchmark || benchmarkKey;
+    $("#universe-count").textContent = result.count.toLocaleString("en-IN");
+    $("#universe-updated").textContent = "Instrument file refreshed " +
+      new Intl.DateTimeFormat("en-IN", { hour: "2-digit", minute: "2-digit", timeZone: IST }).format(new Date(result.updatedAt));
+    scanButton.disabled = !universe.length || scanBusy;
+    await maybeLoadHistory(force);
+    setProgress("Ready. Scan after a 5-minute candle closes.", null);
+  } catch (error) {
+    showToast(error.message, true);
+    setProgress("Could not load the F&O list.", null);
+  } finally {
+    $("#refresh-universe").disabled = false;
+  }
+}
+
+function batches(items, size) {
+  const output = [];
+  for (let i = 0; i < items.length; i += size) output.push(items.slice(i, i + size));
+  return output;
+}
+
+async function runPool(items, limit, task) {
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const index = next++;
+      if (index >= items.length) return;
+      await task(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+}
+
+async function maybeLoadHistory(force = false) {
+  const cached = await getAllHistory();
+  const cacheByKey = new Map(cached.map((item) => [item.instrumentKey, item]));
+  const today = istDate();
+  const needed = [...universe, { symbol: "NIFTY", instrumentKey: benchmarkKey }].filter((stock) => {
+    const item = cacheByKey.get(stock.instrumentKey);
+    return force || !item || item.sessionDate !== today || Date.now() - item.savedAt > 20 * 60 * 60 * 1000;
+  });
+  if (!needed.length) return;
+  const groups = batches(needed, 3);
+  let completed = 0;
+  setProgress("Loading daily setup and one-month 5-minute history…", 5);
+  await runPool(groups, 2, async (group) => {
+    const result = await requestJSON("/api/history", {
+      method: "POST",
+      body: JSON.stringify({ stocks: group })
+    });
+    const rows = result.results.map((row) => {
+      if (row.error) throw new Error(row.error);
+      return { ...row, sessionDate: today, savedAt: Date.now() };
+    });
+    await saveHistoryBatch(rows);
+    completed += group.length;
+    setProgress("Loading candle history: " + completed + " / " + needed.length + " stocks", 5 + 90 * completed / needed.length);
+  });
+  historyLoadedAt = Date.now();
+}
+
+function mergeBars(first, second) {
+  const map = new Map();
+  for (const bar of [...(first || []), ...(second || [])]) {
+    if (bar?.t) map.set(new Date(bar.t).getTime(), bar);
+  }
+  return [...map.values()].sort((a, b) => Date.parse(a.t) - Date.parse(b.t));
+}
+
+function price(value) {
+  if (!Number.isFinite(value)) return "—";
+  return "₹" + value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function setCell(row, value, className = "") {
+  const cell = document.createElement("td");
+  cell.textContent = value == null ? "—" : String(value);
+  if (className) cell.className = className;
+  row.appendChild(cell);
+  return cell;
+}
+
+function renderResults(results, fetchedAt, failedCount) {
+  const rows = results.filter((item) => ["SIGNAL", "BLOCKED", "CONFIRMS"].includes(item.status));
+  const body = $("#signals-body");
+  body.replaceChildren();
+  rows.sort((a, b) => Date.parse(a.candleTime) - Date.parse(b.candleTime));
+  for (const item of rows) {
+    const row = document.createElement("tr");
+    const sideClass = item.side === "BUY" ? "positive" : "negative";
+    setCell(row, item.side, "side " + sideClass);
+    setCell(row, item.symbol, "symbol");
+    setCell(row, item.strategy || "BRAHMOS");
+    setCell(row, item.setup);
+    setCell(row, item.time);
+    setCell(row, price(item.entry));
+    setCell(row, price(item.stop));
+    setCell(row, price(item.t1));
+    setCell(row, price(item.t2));
+    setCell(row, Number.isFinite(item.rvol) ? item.rvol.toFixed(2) + "x" : "—", "numeric");
+    setCell(row, item.strategy === "S1" ? (item.stars + " ★") :
+      Number.isFinite(item.score) ? Math.round(item.score) + " / 100" : "—", "numeric");
+    setCell(row, Number.isFinite(item.quantity) ? item.quantity : "—", "numeric");
+    const statusCell = setCell(row, item.status, item.status === "SIGNAL" ? "badge badge-good" : "badge badge-muted");
+    if (item.reasons?.length) statusCell.title = item.reasons.join("; ");
+    body.appendChild(row);
+  }
+  const buys = rows.filter((item) => item.side === "BUY" && item.status === "SIGNAL").length;
+  const sells = rows.filter((item) => item.side === "SELL" && item.status === "SIGNAL").length;
+  $("#buy-count").textContent = buys;
+  $("#sell-count").textContent = sells;
+  $("#last-scan").textContent = new Intl.DateTimeFormat("en-IN", {
+    hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: IST
+  }).format(new Date(fetchedAt));
+  $("#scan-caption").textContent = rows.length + " entry candidates · " + failedCount + " candles unavailable";
+  $("#results-meta").textContent = rows.length
+    ? rows.length + " candidates. Hover status for filter or confirmation details."
+    : "No entry signals in the current session.";
+  $("#empty-state").classList.toggle("hidden", rows.length > 0);
+  if (rows.length === 0) {
+    $("#empty-state").querySelector("strong").textContent = "No Brahmos FINAL or S1 signals";
+    $("#empty-state").querySelector("p").textContent = "No confirmed entries passed the strategy conditions in this scan.";
+  }
+  $("#signals-table").classList.toggle("hidden", rows.length === 0);
+}
+
+async function scanNow() {
+  if (scanBusy || !universe.length) return;
+  const warmingUp = historyLoadedAt && Date.now() - historyLoadedAt < 30 * 60 * 1000;
+  const cooldown = warmingUp ? 9.5 * 60 * 1000 : 4.5 * 60 * 1000;
+  if (lastScanAt && Date.now() - lastScanAt < cooldown) {
+    showToast("Next scan available in " + Math.ceil((cooldown - (Date.now() - lastScanAt)) / 60000) + " minute(s).");
+    return;
+  }
+  scanBusy = true;
+  lastScanAt = Date.now();
+  scanButton.disabled = true;
+  try {
+    await maybeLoadHistory(false);
+    setProgress("Fetching the current 5-minute candles for " + universe.length + " stocks…", 5);
+    const groups = batches(universe, 50);
+    const scanResponses = new Array(groups.length);
+    await runPool(groups.map((stocks, index) => ({ stocks, index })), 2, async (group) => {
+      scanResponses[group.index] = await requestJSON("/api/intraday", {
+        method: "POST",
+        body: JSON.stringify({
+          stocks: group.stocks,
+          benchmarkKey,
+          includeBenchmark: group.index === 0
+        })
+      });
+    });
+    const response = {
+      results: scanResponses.flatMap((item) => item.results),
+      benchmark: scanResponses.find((item) => item.benchmark?.length)?.benchmark || [],
+      fetchedAt: scanResponses.map((item) => item.fetchedAt).sort().at(-1),
+      failedCount: scanResponses.reduce((sum, item) => sum + (item.failedCount || 0), 0)
+    };
+    const history = await getAllHistory();
+    const cacheByKey = new Map(history.map((item) => [item.instrumentKey, item]));
+    const niftyCache = cacheByKey.get(benchmarkKey);
+    const now = new Date(response.fetchedAt);
+    const completed = response.results.filter((row) => row.candles && !row.error);
+    const evaluated = [];
+    for (let index = 0; index < completed.length; index++) {
+      const row = completed[index];
+      const cache = cacheByKey.get(row.instrumentKey);
+      if (!cache) continue;
+      const updatedFiveMinute = mergeBars(cache.fiveMinute, row.candles);
+      const evaluation = evaluateBrahmos({
+        symbol: row.symbol,
+        dailyBars: cache.daily,
+        historicalFiveMinute: cache.fiveMinute,
+        currentFiveMinute: row.candles,
+        benchmarkBars: response.benchmark,
+        now
+      });
+      const s1 = evaluateS1({
+        symbol: row.symbol,
+        dailyBars: cache.daily,
+        historicalFiveMinute: cache.fiveMinute,
+        currentFiveMinute: row.candles,
+        benchmarkBars: response.benchmark,
+        benchmarkHistory: niftyCache?.fiveMinute || [],
+        now
+      });
+      evaluated.push(...applyDayLimits([...evaluation, ...s1], row.candles));
+      if (updatedFiveMinute.length !== cache.fiveMinute.length) {
+        cache.fiveMinute = updatedFiveMinute;
+        await saveHistoryBatch([cache]);
+      }
+      if (index % 20 === 0) setProgress("Evaluating signals: " + (index + 1) + " / " + completed.length, 10 + 88 * (index + 1) / completed.length);
+    }
+    const failedCount = response.failedCount || response.results.filter((row) => row.error).length;
+    renderResults(evaluated, response.fetchedAt, failedCount);
+    setProgress("Scan complete. Next scan after the next 5-minute close.", null);
+    if (failedCount) showToast(failedCount + " symbols did not return candle data.", true);
+  } catch (error) {
+    if (error.code === "UPSTOX_TOKEN_EXPIRED" || error.code === "UPSTOX_ACCESS_TOKEN_MISSING") {
+      stopAutoScan();
+      showToast("Upstox access token expired or missing. Update UPSTOX_ACCESS_TOKEN in Render Environment.", true);
+    } else {
+      setProgress("Scan could not finish.", null);
+      showToast(error.message, true);
+    }
+  } finally {
+    scanBusy = false;
+    scanButton.disabled = !universe.length;
+  }
+}
+
+function scheduleAutoScan() {
+  clearTimeout(autoTimer);
+  if (!$("#auto-scan").checked) return;
+  const interval = historyLoadedAt && Date.now() - historyLoadedAt < 30 * 60 * 1000 ? 10 * 60 * 1000 : 5 * 60 * 1000;
+  const delay = interval - (Date.now() % interval) + 1800;
+  autoTimer = setTimeout(async () => {
+    if ($("#auto-scan").checked) await scanNow();
+    scheduleAutoScan();
+  }, delay);
+}
+
+function stopAutoScan() {
+  clearTimeout(autoTimer);
+  autoTimer = null;
+  $("#auto-scan").checked = false;
+}
+
+scanButton.addEventListener("click", scanNow);
+$("#auto-scan").addEventListener("change", () => {
+  if ($("#auto-scan").checked) {
+    showToast("Auto scan is aligned to 5-minute candle closes.");
+    scheduleAutoScan();
+  } else {
+    stopAutoScan();
+  }
+});
+$("#refresh-universe").addEventListener("click", () => loadUniverse(true));
+$("#clear-cache").addEventListener("click", async () => {
+  await clearAll();
+  showToast("Local candle history cleared. It will reload on the next scan.");
+});
+
+function updateMarketState() {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: IST, hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+  }).formatToParts(now);
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  const minutes = Number(values.hour) * 60 + Number(values.minute);
+  const marketOpen = minutes >= 555 && minutes < 930 && now.getDay() !== 0 && now.getDay() !== 6;
+  const element = $("#market-state");
+  element.innerHTML = marketOpen ? "<i></i> NSE session" : "<i></i> Market closed";
+  element.classList.toggle("offline", !marketOpen);
+}
+
+$("#market-state").addEventListener("click", updateMarketState);
+setInterval(updateMarketState, 60000);
+
+updateMarketState();
+requestJSON("/api/auth-status").then((status) => {
+  if (!status.configured) showToast("Set UPSTOX_ACCESS_TOKEN in Render Environment.", true);
+  return loadUniverse();
+}).catch((error) => showToast(error.message, true));

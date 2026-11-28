@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#101915" />
+    <title>Brahmos FINAL Scanner</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <a class="brand" href="/">
+          <span class="brand-mark">B</span>
+          <span><strong>BRAHMOS</strong><small>FINAL · NSE F&O</small></span>
+        </a>
+        <div class="top-right">
+          <span id="market-state" class="market-state"><i></i> Checking session</span>
+        </div>
+      </header>
+
+      <section id="dashboard">
+        <div class="hero">
+          <div>
+            <div class="eyebrow">OPENING SETUP + CONFIRMATION</div>
+            <h1>Brahmos FINAL <span>Scanner</span></h1>
+            <p>Confirmed 5-minute BUY and SELL setups across the active NSE futures universe.</p>
+          </div>
+          <div class="hero-actions">
+            <button id="refresh-universe" class="button button-quiet">Refresh F&O list</button>
+          </div>
+        </div>
+
+        <div class="notice notice-info">
+          Signals use closed 5-minute candles. After a full history download, scans run every 10 minutes for 30 minutes, then every 5 minutes to respect Upstox limits.
+        </div>
+
+        <div class="summary-grid">
+          <article class="summary-card"><span>ACTIVE F&O STOCKS</span><strong id="universe-count">—</strong><small id="universe-updated">Instrument list not loaded</small></article>
+          <article class="summary-card"><span>LAST SCAN</span><strong id="last-scan">—</strong><small id="scan-caption">Waiting to scan</small></article>
+          <article class="summary-card"><span>BUY SIGNALS</span><strong id="buy-count" class="positive">0</strong><small>Confirmed entry conditions</small></article>
+          <article class="summary-card"><span>SELL SIGNALS</span><strong id="sell-count" class="negative">0</strong><small>Confirmed entry conditions</small></article>
+        </div>
+
+        <section class="controls">
+          <div class="control-copy">
+            <strong>Market scan</strong>
+            <span id="progress-text">Connect and load the current F&O universe.</span>
+          </div>
+          <div class="control-actions">
+            <label class="toggle"><input id="auto-scan" type="checkbox" /><span class="toggle-track"></span><span>Auto scan · 5 min</span></label>
+            <button id="scan-button" class="button button-primary" disabled>Scan now</button>
+          </div>
+          <div id="progress-bar" class="progress-bar hidden"><span></span></div>
+        </section>
+
+        <section class="results-section">
+          <div class="section-title">
+            <div><div class="eyebrow">CURRENT SESSION</div><h2>Signal board</h2></div>
+            <span id="results-meta" class="muted">No scan yet</span>
+          </div>
+          <div id="empty-state" class="empty-state">
+            <div class="empty-icon">⌁</div>
+            <strong>No scan results yet</strong>
+            <p>Load the candle history once, then run a scan. The first history load can take a minute.</p>
+          </div>
+          <div class="table-wrap">
+            <table id="signals-table" class="hidden">
+              <thead><tr><th>SIDE</th><th>SYMBOL</th><th>STRATEGY</th><th>SETUP</th><th>TIME</th><th>ENTRY</th><th>STOP</th><th>T1</th><th>T2</th><th>RVOL</th><th>SCORE / STARS</th><th>QTY</th><th>STATUS</th></tr></thead>
+              <tbody id="signals-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <details class="settings">
+          <summary>Scanner settings and data notes</summary>
+          <div class="settings-body">
+            <p>Entries follow the latest attached Brahmos FINAL Pine defaults: Brahmos opening setup and confirmation, plus independent S1 master-volume breakout, next-bar structure, trigger and backtested filters. Both share the 3-trade / 2-stop daily limits. Quantity uses ₹1,000 risk per trade.</p>
+            <p>PRIME and RES markers are excluded from the entry board: PRIME is a runner confirmation and RES is a watch marker in the source indicator.</p>
+            <button id="clear-cache" class="button button-quiet">Clear local candle cache</button>
+          </div>
+        </details>
+      </section>
+
+      <footer>
+        <span>Market data and signals for research. No orders are placed.</span>
+        <a href="https://upstox.com/developer/api-documentation/" target="_blank" rel="noreferrer">Upstox API docs</a>
+      </footer>
+    </main>
+    <div id="toast" class="toast hidden" role="status"></div>
+    <script type="module" src="/src/app.js"></script>
+  </body>
+</html>

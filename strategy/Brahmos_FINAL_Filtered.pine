@@ -1,0 +1,997 @@
+//@version=6
+indicator("Brahmos FINAL Filtered | NSE F&O 5m", shorttitle="Brahmos FINAL", overlay=true, max_bars_back=3500, max_labels_count=500, max_lines_count=500)
+
+// ============================================================
+// BRAHMOS FINAL FILTERED  (built from the backtest plan)
+// Backtest: Yahoo 5m, 197 NSE F&O stocks, 59 sessions (Sep-Nov 2026)
+//
+//  CORE    : Brahmos ALL-IN-ONE opening setup + "Trend + volume" confirmation,
+//            mode "All Brahmos" (swing break NOT required)
+//  VOLUME  : same-slot RVOL >= 1.5 and quality score >= 55
+//  FILTERS : signal candle 09:20-09:55 IST | risk <= 0.8% | no gap-chase >= 1.5%
+//            | NIFTY day move within +/-0.4% | optional RVOL spike cap (off)
+//  PRIME   : PRIME PRO V4 (no MASTER route) = runner confirmation only
+//  RES     : pivot resistance + OBV breakout = WATCH marker only, before 10:00
+//  S1      : Prime Technical S1 breakout with backtested filters; A+ tag when PRIME agreed
+//  PLAN    : Brahmos = accuracy setup: 50% at T1 (1R), SL -> entry, rest at T2 (2R)
+//            S1      = runner setup: FULL quantity to T2 (2R), no partial (setting)
+//            Quantity from fixed rupee risk | max 3 trades/day | stop after 2 SL | square-off 15:15
+//
+// One BUY and one SELL decision per day: the first confirmed Brahmos signal of
+// each side is either taken (all filters pass) or shown as BLOCKED with reasons.
+// Confirmed candles only. Educational tool, not financial advice.
+// ============================================================
+
+const string TZ = "Asia/Kolkata"
+
+// ============================================================
+// INPUTS - Brahmos core
+// ============================================================
+string gC = "1. Brahmos core"
+int buyOpeningBars = input.int(6, "BUY opening bars (arming window)", minval=1, maxval=24, group=gC)
+int sellOpeningBars = input.int(6, "SELL opening bars (arming window)", minval=1, maxval=24, group=gC)
+int maxBaseAge = input.int(45, "Daily base age limit", minval=1, maxval=90, group=gC)
+float buyMinBody = input.float(0.55, "BUY opening body / range", minval=0.1, maxval=1, step=0.05, group=gC)
+float sellMinBody = input.float(0.55, "SELL opening body / range", minval=0.1, maxval=1, step=0.05, group=gC)
+float maxBuyWick = input.float(0.25, "BUY maximum upper wick / range", minval=0, maxval=0.8, step=0.05, group=gC)
+float maxSellWick = input.float(0.25, "SELL maximum lower wick / range", minval=0, maxval=0.8, step=0.05, group=gC)
+bool enableOpeningBreakoutBuy = input.bool(true, "Enable opening PDH breakout BUY", group=gC)
+float breakoutMinBody = input.float(0.70, "Breakout BUY: minimum body / range", minval=0.1, maxval=1, step=0.05, group=gC)
+float breakoutMaxWick = input.float(0.15, "Breakout BUY: maximum upper wick / range", minval=0, maxval=0.8, step=0.05, group=gC)
+float breakoutMinGain = input.float(1.0, "Breakout BUY: close above prior close %", minval=0, maxval=20, step=0.25, group=gC)
+bool ignoreStaleBase = input.bool(true, "Breakout BUY: ignore stale daily base", group=gC, tooltip="A base older than the age limit no longer blocks the PDH breakout route (e.g. IREDA 19 Nov: 95-day-old base high was above price). Backtest: +48 trades at 58% T1 hit, positive expectancy.")
+bool enableGapSell = input.bool(false, "Enable opening GAP SELL (backtest: weak)", group=gC, tooltip="Off by default: GAP SELL was negative in the backtest. If you turn it on, it uses the 4% drop below.")
+float minOpenGap = input.float(0.5, "Gap SELL: open below PDL %", minval=0, maxval=10, step=0.25, group=gC)
+float minGapDrop = input.float(4.0, "Gap SELL: close below previous close %", minval=0, maxval=20, step=0.5, group=gC)
+float minGapBody = input.float(0.40, "Gap SELL: minimum body / range", minval=0.1, maxval=1, step=0.05, group=gC)
+float maxGapWick = input.float(0.40, "Gap SELL: maximum lower wick / range", minval=0, maxval=0.8, step=0.05, group=gC)
+int confirmBars = input.int(6, "Confirmation window (5m bars)", minval=1, maxval=75, group=gC)
+float levelBufferPct = input.float(0.10, "PDH/PDL close buffer %", minval=0, maxval=2, step=0.05, group=gC)
+string confirmationMode = input.string("Trend + volume", "Confirmation method", options=["Any of three", "Trend break", "Momentum", "Volume break", "Trend + volume"], group=gC)
+float volumeMultiple = input.float(1.1, "Confirmation volume / prior 20 bars", minval=0.5, step=0.1, group=gC)
+int atrLength = input.int(14, "ATR length", minval=5, maxval=100, group=gC)
+float maxChasePct = input.float(5.0, "Skip opening BUY if close > PDH by %", minval=0.5, maxval=20, step=0.5, group=gC)
+
+// ============================================================
+// INPUTS - Volume layer
+// ============================================================
+string gV = "2. Volume layer"
+bool requireVolumeFinal = input.bool(true, "Require RVOL + score", group=gV)
+int volumeLookback = input.int(20, "Fallback RVOL lookback (recent bars)", minval=5, maxval=100, group=gV)
+int sessLookback = input.int(20, "Same-time-slot RVOL: previous sessions", minval=5, maxval=30, group=gV)
+float finalRvolMin = input.float(1.5, "Minimum RVOL", minval=0.5, step=0.1, group=gV)
+int minScore = input.int(55, "Minimum quality score (0-100)", minval=0, maxval=100, group=gV)
+int obvLookback = input.int(5, "OBV trend lookback bars", minval=1, maxval=30, group=gV)
+
+// ============================================================
+// INPUTS - Backtested filters
+// ============================================================
+string gF = "3. Accuracy filters (backtested)"
+bool useTime = input.bool(true, "Time filter", group=gF)
+int startMin = input.int(5, "Signal candle opens at least N min after 09:15", minval=0, maxval=360, step=5, group=gF, tooltip="5 = 09:20 candle (backtest: same accuracy as 09:25, more trades).")
+bool useRvolCap = input.bool(false, "Skip extreme volume spikes", group=gF, tooltip="Off by default: on this exact core, RVOL 4x+ signals hit T1 64% of the time (no real gain from skipping them), and news-day runners need them.")
+float maxRvol = input.float(4.0, "Maximum RVOL", minval=2, step=0.5, group=gF)
+int endMin = input.int(45, "Signal candle opens before N min after 09:15", minval=5, maxval=375, step=5, group=gF, tooltip="45 = last allowed candle is 09:55-10:00.")
+bool useRisk = input.bool(true, "Max risk filter", group=gF)
+float maxRiskPct = input.float(0.8, "Max entry-to-SL distance %", minval=0.1, maxval=5, step=0.1, group=gF)
+bool useGap = input.bool(true, "No gap-chase filter", group=gF)
+float maxGapPct = input.float(1.5, "Skip if day gap in signal direction >= %", minval=0.1, maxval=10, step=0.1, group=gF)
+bool useNifty = input.bool(true, "NIFTY not-extended filter", group=gF)
+float maxNiftyPct = input.float(0.4, "Max NIFTY move from day open %", minval=0.1, maxval=3, step=0.1, group=gF)
+string niftySymbol = input.symbol("NSE:NIFTY", "NIFTY symbol", group=gF)
+
+// ============================================================
+// INPUTS - Trade plan
+// ============================================================
+string gT = "4. Trade plan"
+float slAtrMult = input.float(1.5, "SL: tighter of opening-candle extreme or ATR x", minval=0.5, maxval=5, step=0.25, group=gT)
+float t1R = input.float(1.0, "T1 (R multiple) - book 50%", minval=0.5, maxval=5, step=0.25, group=gT)
+float t2R = input.float(2.0, "T2 (R multiple) - runner", minval=1, maxval=10, step=0.25, group=gT)
+int squareOffMin = input.int(360, "Square-off: candle opening N min after 09:15", minval=60, maxval=370, step=5, group=gT, tooltip="360 = 15:15")
+bool showTradeLines = input.bool(true, "Draw Entry / SL / T1 / T2 lines", group=gT)
+
+// ============================================================
+// INPUTS - PRIME runner confirmation
+// ============================================================
+string gP = "5. PRIME runner confirmation"
+bool usePrime = input.bool(true, "Use PRIME (no MASTER) as runner confirmation", group=gP)
+bool primeSellConfirm = input.bool(false, "Allow PRIME SELL as runner confirmation", group=gP, tooltip="PRIME SELL was negative in the backtest; off by default.")
+bool showPrimeMarks = input.bool(true, "Show small PRIME markers", group=gP)
+int primeEndMin = input.int(75, "PRIME window ends N min after 09:15", minval=5, maxval=375, step=5, group=gP, tooltip="75 = 10:30")
+float primeRvol = input.float(2.0, "PRIME minimum RVOL", minval=1, step=0.1, group=gP)
+float primeOpenRvol = input.float(2.5, "PRIME opening-candle minimum RVOL", minval=1, step=0.1, group=gP)
+float primeBody = input.float(0.50, "PRIME minimum body / range", minval=0.05, maxval=1, step=0.05, group=gP)
+float primeCloseLoc = input.float(0.65, "PRIME minimum close location", minval=0.5, maxval=1, step=0.05, group=gP)
+float primeRangeMult = input.float(1.3, "PRIME breakout range vs prior 10 candles", minval=1, step=0.1, group=gP)
+float primeMaxRisk = input.float(2.0, "PRIME max candle risk %", minval=0.1, step=0.1, group=gP)
+float primeMaxExt = input.float(1.5, "PRIME max close beyond level x ATR", minval=0.1, step=0.1, group=gP)
+float primeFollowGap = input.float(2.0, "PRIME follow-through max distance from PD level %", minval=0, step=0.1, group=gP)
+
+// ============================================================
+// INPUTS - RES watch + display
+// ============================================================
+string gR = "6. RES watch (not a signal)"
+bool showResWatch = input.bool(true, "Show RES WATCH marker", group=gR)
+int resEndMin = input.int(45, "RES watch only before N min after 09:15", minval=5, maxval=375, step=5, group=gR)
+int pivotLeft = input.int(5, "Resistance pivot left", minval=1, maxval=20, group=gR)
+int pivotRight = input.int(5, "Resistance pivot right", minval=1, maxval=20, group=gR)
+float breakoutBufferPct = input.float(0.10, "Resistance breakout buffer %", minval=0.0, maxval=3.0, step=0.05, group=gR)
+float minimumBodyPct = input.float(40.0, "Minimum bullish body %", minval=10.0, maxval=95.0, step=5.0, group=gR)
+int obvMaLength = input.int(20, "OBV moving average length", minval=5, maxval=100, group=gR)
+int obvSwingLookback = input.int(20, "OBV swing high lookback", minval=5, maxval=100, group=gR)
+int obvRisingBars = input.int(3, "OBV rising bars", minval=1, maxval=10, group=gR)
+
+string gS1 = "8. S1 setup (Prime Technical Master)"
+bool enableS1 = input.bool(true, "S1 — Breakout BUY / SELL", group=gS1)
+bool s1UseYesterday = input.bool(true, "S1: Yesterday High / Low", group=gS1)
+bool s1Use52 = input.bool(true, "S1: 52-week High / Low", group=gS1)
+bool s1UseAllTime = input.bool(true, "S1: All-Time High / Low", group=gS1)
+int s1VolumeLength = input.int(20, "S1: volume average bars", minval=2, group=gS1)
+int s1MinimumStars = input.int(1, "S1: master minimum stars (1=2x, 2=4x, 3=6.5x)", minval=1, maxval=3, group=gS1)
+bool s1GapRetest = input.bool(true, "S1: gap-down short needs YL retest", group=gS1)
+bool s1RedInsideSell = input.bool(true, "S1: red inside sell confirmation", group=gS1)
+bool s1UseFilters = input.bool(true, "S1: apply backtested filters", group=gS1, tooltip="Backtest (197 stocks, 59 days): raw S1 = 45% T1 hit, +0.12R @2R. Filtered = 52% T1 hit, +0.33R @2R.")
+float s1MaxGap = input.float(1.5, "S1 filter: skip if day gap in signal direction >= %", minval=0.1, step=0.1, group=gS1)
+int s1EndMin = input.int(225, "S1 filter: no new signal after N min from 09:15", minval=15, maxval=375, step=15, group=gS1, tooltip="225 = 13:00. Signals after 13:00 hit T1 only 39% of the time.")
+int s1FilterStars = input.int(2, "S1 filter: master candle minimum stars", minval=1, maxval=3, group=gS1, tooltip="2 = master volume >= 4x its 20-bar average.")
+bool s1UseNifty = input.bool(true, "S1 filter: NIFTY not against the trade", group=gS1, tooltip="BUY needs NIFTY above its 5m EMA20 and not down more than the limit (SELL mirrored).")
+float s1NiftyAgainst = input.float(0.2, "S1 filter: max NIFTY move against trade %", minval=0, step=0.05, group=gS1)
+bool s1RsOverride = input.bool(true, "S1 filter: allow strong relative strength vs NIFTY", group=gS1, tooltip="Lets stock-specific movers through (e.g. 19 Nov: NIFTY red, IREDA up). Backtest: 301 trades at 50% T1 hit vs 247 at 52% without it; same expectancy.")
+float s1RsMin = input.float(2.0, "S1 filter: minimum stock-minus-NIFTY move %", minval=0.5, step=0.25, group=gS1)
+bool showS1Trigger = input.bool(false, "S1: show pending trigger and stop", group=gS1)
+bool showS1Lines = input.bool(true, "S1: draw Entry / SL / T1 / T2 lines", group=gS1)
+
+string gRk = "9. Risk, exits & day limits"
+float riskRs = input.float(1000, "Risk per trade (Rs)", minval=0, step=100, group=gRk, tooltip="Quantity = risk / (entry - SL). 0 = hide quantity. Round down to your F&O lot size yourself.")
+string s1ExitMode = input.string("Full to T2", "S1 exit plan", options=["Full to T2", "50% T1 + rest T2"], group=gRk, tooltip="Backtest: Full to T2 = +0.32R avg (51% trades profitable). 50% T1 = +0.23R avg (58% profitable).")
+bool useDayLimits = input.bool(true, "Day limits", group=gRk)
+int maxTradesDay = input.int(3, "Max trades per day (Brahmos + S1)", minval=1, maxval=20, group=gRk)
+int maxSLDay = input.int(2, "Stop new trades after N stop-losses", minval=1, maxval=10, group=gRk)
+
+f_qty(float riskPerShare) =>
+    riskRs > 0 and riskPerShare > 0 ? math.floor(riskRs / riskPerShare) : na
+
+string gD = "7. Display"
+bool showArmed = input.bool(true, "Show armed opening markers", group=gD)
+bool showBlocked = input.bool(true, "Show BLOCKED markers (hover for reason)", group=gD)
+bool showBase = input.bool(true, "Show daily base lines", group=gD)
+bool showPriorLevels = input.bool(true, "Show PDH / PDL", group=gD)
+bool showStatus = input.bool(true, "Show status panel", group=gD)
+bool compactLabels = input.bool(true, "Compact signal labels (hover for full details)", group=gD)
+
+// ============================================================
+// DAILY REQUEST FUNCTIONS (unchanged Brahmos daily logic)
+// ============================================================
+f_buyDaily() =>
+    float basis = ta.sma(close, 20)
+    float lower = basis - 2.0 * ta.stdev(close, 20)
+    float atr = ta.atr(14)
+    bool lowerTouch = not na(lower) and low <= lower * 1.02
+    int lowerAgo = ta.barssince(lowerTouch)
+    float highestClose = ta.highest(close, 22)
+    float wvf = highestClose > 0 ? 100.0 * (highestClose - low) / highestClose : na
+    float wvfUpper = ta.sma(wvf, 20) + 2.0 * ta.stdev(wvf, 20)
+    float wvfPeak50 = ta.highest(wvf, 50)
+    bool greenWvf = not na(wvfUpper) and (wvf >= wvfUpper or wvf >= wvfPeak50 * 0.85)
+    int greenAgo = ta.barssince(greenWvf)
+    bool bottomContext = not na(lowerAgo) and not na(greenAgo) and lowerAgo >= 1 and greenAgo >= 1 and lowerAgo <= 28 and greenAgo <= 28 and math.abs(lowerAgo - greenAgo) <= 10
+    float wvfPeak28 = ta.highest(wvf, 28)
+    bool wvfQuiet = not greenWvf and wvf <= wvfPeak28 * 0.5
+    float rawK = ta.stoch(close, high, low, 8)
+    float k = ta.sma(rawK, 5)
+    float d = ta.sma(k, 3)
+    bool stochHealthy = not na(k) and not na(d) and k >= d - 8 and k >= k[2] - 8
+    float candleRange = math.max(high - low, syminfo.mintick)
+    bool compact = not na(atr) and math.abs(close - open) / candleRange <= 0.6 and candleRange <= atr * 1.15
+    bool recoveryZone = not na(basis) and close >= basis and close <= basis + 2.25 * atr
+    float priorLow = ta.lowest(low[1], 12)
+    float priorRise = priorLow > 0 ? 100.0 * (close[1] - priorLow) / priorLow : na
+    float lowestClose5 = ta.lowest(close[1], 5)
+    bool recovered = not na(priorRise) and (priorRise >= 3 or close > basis) and close > lowestClose5
+    bool candidate = bottomContext and wvfQuiet and compact and recoveryZone and recovered and stochHealthy
+    var int lastWhiteBar = na
+    var int baseBar = na
+    var float baseHigh = na
+    if candidate and (na(lastWhiteBar) or bar_index - lastWhiteBar > 6)
+        lastWhiteBar := bar_index
+        baseBar := bar_index
+        baseHigh := high
+    int baseAge = na(baseBar) ? int(na) : bar_index - baseBar
+    float dailyRsi = ta.rsi(close, 14)
+    bool nearBase = not na(baseHigh) and close >= baseHigh * 0.98 and close >= basis - 0.5 * atr
+    float last3Range = ta.highest(high, 3) - ta.lowest(low, 3)
+    bool compression = not na(atr) and last3Range <= 2.5 * atr
+    bool reversal = close > close[1] and close > close[2]
+    bool momentum = not na(dailyRsi) and dailyRsi >= 45
+    [baseHigh[1], baseAge[1], high[1], dailyRsi[1], nearBase[1], compression[1], reversal[1], momentum[1]]
+
+f_sellDaily() =>
+    float basis = ta.sma(close, 20)
+    float upper = basis + 2.0 * ta.stdev(close, 20)
+    float atr = ta.atr(14)
+    bool upperTouch = not na(upper) and high >= upper * 0.98
+    int upperAgo = ta.barssince(upperTouch)
+    float lowestClose = ta.lowest(close, 22)
+    float inverseWvf = lowestClose > 0 ? 100.0 * (high - lowestClose) / lowestClose : na
+    float inverseUpper = ta.sma(inverseWvf, 20) + 2.0 * ta.stdev(inverseWvf, 20)
+    float peak50 = ta.highest(inverseWvf, 50)
+    float peak28 = ta.highest(inverseWvf, 28)
+    bool extreme = not na(inverseUpper) and (inverseWvf >= inverseUpper or inverseWvf >= peak50 * 0.85)
+    int extremeAgo = ta.barssince(extreme)
+    bool topContext = not na(upperAgo) and not na(extremeAgo) and upperAgo >= 1 and extremeAgo >= 1 and upperAgo <= 28 and extremeAgo <= 28 and math.abs(upperAgo - extremeAgo) <= 10
+    bool quiet = not extreme and inverseWvf <= peak28 * 0.5
+    float rawK = ta.stoch(close, high, low, 8)
+    float k = ta.sma(rawK, 5)
+    float d = ta.sma(k, 3)
+    bool stochWeak = not na(k) and not na(d) and k <= d + 8 and k <= k[2] + 8
+    float candleRange = math.max(high - low, syminfo.mintick)
+    bool compact = not na(atr) and math.abs(close - open) / candleRange <= 0.6 and candleRange <= atr * 1.15
+    bool rejectionZone = not na(basis) and close <= basis and close >= basis - 2.25 * atr
+    float priorHigh = ta.highest(high[1], 12)
+    float priorFall = priorHigh > 0 ? 100.0 * (priorHigh - close[1]) / priorHigh : na
+    float priorCloseHigh = ta.highest(close[1], 5)
+    bool rejected = not na(priorFall) and (priorFall >= 3 or close < basis) and close < priorCloseHigh
+    bool candidate = topContext and quiet and compact and rejectionZone and rejected and stochWeak
+    var int lastBaseBar = na
+    var int baseBar = na
+    var float baseLow = na
+    if candidate and (na(lastBaseBar) or bar_index - lastBaseBar > 6)
+        lastBaseBar := bar_index
+        baseBar := bar_index
+        baseLow := low
+    int baseAge = na(baseBar) ? int(na) : bar_index - baseBar
+    float dailyRsi = ta.rsi(close, 14)
+    bool belowDailyCeiling = close <= basis + 0.5 * atr
+    float last3Range = ta.highest(high, 3) - ta.lowest(low, 3)
+    bool compression = not na(atr) and last3Range <= 2.5 * atr
+    bool reversal = close < close[1] and close < close[2]
+    bool momentum = not na(dailyRsi) and dailyRsi <= 55
+    [baseLow[1], baseAge[1], low[1], close[1], dailyRsi[1], belowDailyCeiling[1], compression[1], reversal[1], momentum[1]]
+
+f_dailyVol() =>
+    float v5 = ta.sma(volume, 5)
+    float v20 = ta.sma(volume, 20)
+    float ratio = not na(v20) and v20 > 0 ? v5 / v20 : na
+    float dStep = close > close[1] ? volume : close < close[1] ? -volume : 0.0
+    float dObv = ta.cum(dStep)
+    bool obvUp = not na(dObv[10]) and dObv > dObv[10]
+    bool obvDn = not na(dObv[10]) and dObv < dObv[10]
+    [ratio[1], obvUp[1], obvDn[1]]
+
+// PRIME daily compression tags (previous completed day)
+f_nrDaily() =>
+    float dailyRange = high - low
+    float lowest4 = ta.lowest(dailyRange, 4)
+    float lowest7 = ta.lowest(dailyRange, 7)
+    [not na(dailyRange[4]) and dailyRange[1] <= lowest4[1], not na(dailyRange[7]) and dailyRange[1] <= lowest7[1]]
+
+[buyBase, buyAge, pdh, buyRsi, buyNear, buyCompression, buyReversal, buyMomentum] = request.security(syminfo.tickerid, "D", f_buyDaily(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+[sellBase, sellAge, pdl, priorClose, sellRsi, sellCeiling, sellCompression, sellReversal, sellMomentum] = request.security(syminfo.tickerid, "D", f_sellDaily(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+[dailyVolRatio, dailyObvUp, dailyObvDn] = request.security(syminfo.tickerid, "D", f_dailyVol(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+[nr4, nr7] = request.security(syminfo.tickerid, "D", f_nrDaily(), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+// Today's open is known at 09:15, so lookahead on the current daily OPEN does not leak future data.
+float dayOpen = request.security(syminfo.tickerid, "D", open, gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+[pwh, pwl] = request.security(syminfo.tickerid, "W", [high[1], low[1]], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+[pmh, pml] = request.security(syminfo.tickerid, "M", [high[1], low[1]], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+float niftyDayOpen = request.security(niftySymbol, "D", open, gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_on)
+[niftyClose, niftyEma] = request.security(niftySymbol, timeframe.period, [close, ta.ema(close, 20)], gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+
+// ============================================================
+// SESSION / CANDLE MATHS
+// ============================================================
+bool correctChart = chart.is_standard and timeframe.isminutes and timeframe.multiplier == 5
+int minutesFromOpen = hour(time, TZ) * 60 + minute(time, TZ) - 555
+bool buyWindow = minutesFromOpen >= 0 and minutesFromOpen < buyOpeningBars * 5
+bool sellWindow = minutesFromOpen >= 0 and minutesFromOpen < sellOpeningBars * 5
+float barRange = high - low
+float buyBody = barRange > 0 ? (close - open) / barRange : na
+float sellBody = barRange > 0 ? (open - close) / barRange : na
+float upperWick = barRange > 0 ? (high - close) / barRange : na
+float lowerWick = barRange > 0 ? (close - low) / barRange : na
+bool buyCandle = close > open and buyBody >= buyMinBody and upperWick <= maxBuyWick
+bool sellCandle = close < open and sellBody >= sellMinBody and lowerWick <= maxSellWick
+bool buyDailyReady = not na(buyAge) and buyAge <= maxBaseAge and buyNear and buyMomentum and (buyCompression or buyReversal)
+bool sellBaseReady = not na(sellAge) and sellAge <= maxBaseAge and sellCeiling and sellMomentum and (sellCompression or sellReversal)
+bool sellNear = not na(sellBase) and not na(priorClose) and priorClose <= sellBase * 1.02
+bool sellRejection = not na(sellBase) and not na(pdl) and open >= sellBase and close < sellBase and close < pdl
+float buyLevel = pdh * (1 + levelBufferPct / 100)
+float sellLevel = pdl * (1 - levelBufferPct / 100)
+bool crossedPdlDown = not na(pdl) and open >= pdl and close < sellLevel
+bool notChased = not na(pdh) and close <= pdh * (1 + maxChasePct / 100)
+
+bool buyBaseSetup = correctChart and buyWindow and barstate.isconfirmed and buyDailyReady and buyCandle and not na(pdh) and high > pdh and close > buyLevel and close > buyBase and notChased
+bool baseStale = ignoreStaleBase and (na(buyAge) or buyAge > maxBaseAge)
+bool buyBreakoutSetup = correctChart and buyWindow and barstate.isconfirmed and enableOpeningBreakoutBuy and not na(pdh) and not na(priorClose) and open <= pdh and close > buyLevel and close > open and buyBody >= breakoutMinBody and upperWick <= breakoutMaxWick and close >= priorClose * (1 + breakoutMinGain / 100) and (na(buyBase) or baseStale or close > buyBase) and notChased
+bool buySetup = buyBaseSetup or buyBreakoutSetup
+bool sellBaseSetup = correctChart and sellWindow and barstate.isconfirmed and sellBaseReady and (sellNear or sellRejection) and sellCandle and crossedPdlDown and not na(priorClose) and close <= priorClose * 0.99 and close < sellBase
+bool sellGapSetup = correctChart and sellWindow and barstate.isconfirmed and enableGapSell and not na(pdl) and not na(priorClose) and open <= pdl * (1 - minOpenGap / 100) and close < sellLevel and close < open and sellBody >= minGapBody and lowerWick <= maxGapWick and close <= priorClose * (1 - minGapDrop / 100)
+
+// ============================================================
+// DAILY STATE
+// ============================================================
+int istDay = year(time, TZ) * 10000 + month(time, TZ) * 100 + dayofmonth(time, TZ)
+bool newDay = na(istDay[1]) or istDay != istDay[1]
+int slotsPerDay = 75
+int maxSess = 30
+var array<float> slotVols = array.new_float(slotsPerDay * maxSess, na)
+var int sessionNo = 0
+var int buyArmedBar = na
+var int sellArmedBar = na
+var float buyArmedHigh = na
+var float buyArmedLow = na
+var bool buyArmedBreakout = false
+var float sellArmedLow = na
+var float sellArmedHigh = na
+var bool sellArmedGap = false
+var bool buyDone = false
+var bool sellDone = false
+var bool primeBuyToday = false
+var bool primeSellToday = false
+var bool primeSellSeen = false
+var float pOpenHigh = na
+var float pOpenLow = na
+var bool pOpenBuyValid = false
+var bool pOpenSellValid = false
+var string buyDecision = "-"
+var string sellDecision = "-"
+var int tradesToday = 0
+var int slToday = 0
+
+if newDay
+    sessionNo += 1
+    buyArmedBar := na
+    sellArmedBar := na
+    buyArmedHigh := na
+    buyArmedLow := na
+    buyArmedBreakout := false
+    sellArmedLow := na
+    sellArmedHigh := na
+    sellArmedGap := false
+    buyDone := false
+    sellDone := false
+    primeBuyToday := false
+    primeSellToday := false
+    primeSellSeen := false
+    pOpenHigh := na
+    pOpenLow := na
+    pOpenBuyValid := false
+    pOpenSellValid := false
+    buyDecision := "-"
+    sellDecision := "-"
+    tradesToday := 0
+    slToday := 0
+
+// Release a failed / expired setup so a fresh qualifying opening candle can arm.
+if barstate.isconfirmed and not na(buyArmedBar) and (close <= buyLevel or bar_index - buyArmedBar > confirmBars)
+    buyArmedBar := na
+if barstate.isconfirmed and not na(sellArmedBar) and (close >= sellLevel or bar_index - sellArmedBar > confirmBars)
+    sellArmedBar := na
+
+bool openingBuy = buySetup and not buyDone and na(buyArmedBar)
+bool openingSell = (sellBaseSetup or sellGapSetup) and not sellDone and na(sellArmedBar)
+
+if openingBuy
+    buyArmedBar := bar_index
+    buyArmedHigh := high
+    buyArmedLow := low
+    buyArmedBreakout := buyBreakoutSetup and not buyBaseSetup
+if openingSell
+    sellArmedBar := bar_index
+    sellArmedLow := low
+    sellArmedHigh := high
+    sellArmedGap := sellGapSetup and not sellBaseSetup
+
+// ============================================================
+// CONFIRMATION
+// ============================================================
+float ema20 = ta.ema(close, 20)
+float vwap = ta.vwap(hlc3)
+float atr5 = ta.atr(atrLength)
+float intradayRsi = ta.rsi(close, 14)
+float previousHigh3 = ta.highest(high[1], 3)
+float previousLow3 = ta.lowest(low[1], 3)
+float previousVol20 = ta.sma(volume[1], 20)
+bool rsiUp55 = ta.crossover(intradayRsi, 55)
+bool rsiDn45 = ta.crossunder(intradayRsi, 45)
+bool volumeReady = not na(previousVol20) and previousVol20 > 0 and volume >= previousVol20 * volumeMultiple
+bool strongGreen = close > open and buyBody >= 0.40
+bool strongRed = close < open and sellBody >= 0.40
+bool trendBuy = strongGreen and close > previousHigh3 and close > ema20 and close > vwap
+bool trendSell = strongRed and close < previousLow3 and close < ema20 and close < vwap
+bool momentumBuy = strongGreen and rsiUp55 and close > ema20 and close > vwap
+bool momentumSell = strongRed and rsiDn45 and close < ema20 and close < vwap
+bool volumeBuy = trendBuy and volumeReady
+bool volumeSell = trendSell and volumeReady
+bool confirmBuy = confirmationMode == "Trend break" ? trendBuy : confirmationMode == "Momentum" ? momentumBuy : confirmationMode == "Volume break" ? volumeBuy : confirmationMode == "Trend + volume" ? trendBuy and volumeReady : trendBuy or momentumBuy or volumeBuy
+bool confirmSell = confirmationMode == "Trend break" ? trendSell : confirmationMode == "Momentum" ? momentumSell : confirmationMode == "Volume break" ? volumeSell : confirmationMode == "Trend + volume" ? trendSell and volumeReady : trendSell or momentumSell or volumeSell
+int buyBars = na(buyArmedBar) ? int(na) : bar_index - buyArmedBar
+int sellBars = na(sellArmedBar) ? int(na) : bar_index - sellArmedBar
+bool buyWaiting = not na(buyBars) and buyBars >= 1 and buyBars <= confirmBars and not buyDone
+bool sellWaiting = not na(sellBars) and sellBars >= 1 and sellBars <= confirmBars and not sellDone
+
+// ============================================================
+// VOLUME LAYER (same-slot RVOL, OBV, quality score)
+// ============================================================
+int slot = math.floor(minutesFromOpen / 5)
+bool slotValid = correctChart and minutesFromOpen >= 0 and slot < slotsPerDay
+int ringPos = sessionNo % sessLookback
+float slotSum = 0.0
+int slotCnt = 0
+if slotValid
+    for k = 0 to sessLookback - 1
+        if k != ringPos
+            float sv = array.get(slotVols, slot * maxSess + k)
+            if not na(sv) and sv > 0
+                slotSum += sv
+                slotCnt += 1
+if slotValid and barstate.isconfirmed
+    array.set(slotVols, slot * maxSess + ringPos, volume)
+
+float volumeAverage = ta.sma(volume[1], volumeLookback)
+float slotAvg = slotCnt >= 5 ? slotSum / slotCnt : na
+float rvolSlot = not na(slotAvg) and slotAvg > 0 ? volume / slotAvg : na
+float rvolRecent = not na(volumeAverage) and volumeAverage > 0 ? volume / volumeAverage : na
+bool rvolIsSlot = not na(rvolSlot)
+float rvol = rvolIsSlot ? rvolSlot : rvolRecent
+
+float obvStep = close > close[1] ? volume : close < close[1] ? -volume : 0.0
+float obv = ta.cum(obvStep)
+float obvEma = ta.ema(obv, math.max(obvLookback * 3, 5))
+bool obvBullish = not na(obv[obvLookback]) and obv > obv[obvLookback] and obv > obvEma
+bool obvBearish = not na(obv[obvLookback]) and obv < obv[obvLookback] and obv < obvEma
+bool dailyDry = not na(dailyVolRatio) and dailyVolRatio <= 0.85
+bool finalVolumeReady = not na(rvol) and rvol >= finalRvolMin
+
+float rvolPts = na(rvol) ? 0.0 : math.min(rvol / 3.0, 1.0) * 30.0
+float buyBodyN = math.min(math.max(nz(buyBody, 0.0), 0.0), 1.0)
+float sellBodyN = math.min(math.max(nz(sellBody, 0.0), 0.0), 1.0)
+float upperWickN = math.min(nz(upperWick, 1.0), 0.5)
+float lowerWickN = math.min(nz(lowerWick, 1.0), 0.5)
+float buyFresh = na(buyAge) ? 0.0 : math.max(0.0, 1.0 - buyAge / maxBaseAge) * 10.0
+float sellFresh = na(sellAge) ? 0.0 : math.max(0.0, 1.0 - sellAge / maxBaseAge) * 10.0
+float buyScore = rvolPts + (obvBullish ? 15.0 : 0.0) + buyBodyN * 10.0 + (1.0 - upperWickN * 2.0) * 10.0 + (dailyDry ? 10.0 : 0.0) + (dailyObvUp ? 5.0 : 0.0) + (close > vwap and close > ema20 ? 10.0 : 0.0) + buyFresh
+float sellScore = rvolPts + (obvBearish ? 15.0 : 0.0) + sellBodyN * 10.0 + (1.0 - lowerWickN * 2.0) * 10.0 + (close < vwap and close < ema20 ? 15.0 : 0.0) + (dailyObvDn ? 10.0 : 0.0) + sellFresh
+bool volumeBuyFilter = not requireVolumeFinal or (finalVolumeReady and buyScore >= minScore)
+bool volumeSellFilter = not requireVolumeFinal or (finalVolumeReady and sellScore >= minScore)
+
+// ============================================================
+// CORE BRAHMOS FINAL (first per side per day = the day's decision)
+// ============================================================
+bool coreBuy = correctChart and barstate.isconfirmed and buyWaiting and confirmBuy and close > buyArmedHigh and close > buyLevel and (buyArmedBreakout ? (na(buyBase) or baseStale or close > buyBase) : close > buyBase) and volumeBuyFilter and minutesFromOpen < 360 and not na(atr5)
+bool coreSell = correctChart and barstate.isconfirmed and sellWaiting and confirmSell and not na(pdl) and close < sellLevel and close < sellArmedLow and (sellArmedGap ? true : close < sellBase) and volumeSellFilter and minutesFromOpen < 360 and not na(atr5)
+
+// Price confirmed but the volume layer said no: show it (does NOT use up the day).
+bool buyVolMiss = correctChart and barstate.isconfirmed and buyWaiting and confirmBuy and close > buyArmedHigh and close > buyLevel and (buyArmedBreakout ? (na(buyBase) or baseStale or close > buyBase) : close > buyBase) and not volumeBuyFilter and minutesFromOpen < 360
+bool sellVolMiss = correctChart and barstate.isconfirmed and sellWaiting and confirmSell and not na(pdl) and close < sellLevel and close < sellArmedLow and (sellArmedGap ? true : close < sellBase) and not volumeSellFilter and minutesFromOpen < 360
+if showBlocked and buyVolMiss
+    label.new(bar_index, high, "", style=label.style_circle, color=color.new(color.gray, 20), size=size.tiny, tooltip="BUY price-confirmed, volume layer failed\nRVOL " + str.tostring(rvol, "0.00") + "x (" + (rvolIsSlot ? "same slot" : "recent") + ", need " + str.tostring(finalRvolMin, "0.0") + ")\nScore " + str.tostring(math.round(buyScore)) + " (need " + str.tostring(minScore) + ")")
+if showBlocked and sellVolMiss
+    label.new(bar_index, low, "", style=label.style_circle, color=color.new(color.gray, 20), size=size.tiny, tooltip="SELL price-confirmed, volume layer failed\nRVOL " + str.tostring(rvol, "0.00") + "x (" + (rvolIsSlot ? "same slot" : "recent") + ", need " + str.tostring(finalRvolMin, "0.0") + ")\nScore " + str.tostring(math.round(sellScore)) + " (need " + str.tostring(minScore) + ")")
+
+// SL / risk
+float slBuy = na(atr5) ? buyArmedLow : math.max(buyArmedLow, close - slAtrMult * atr5)
+float slSell = na(atr5) ? sellArmedHigh : math.min(sellArmedHigh, close + slAtrMult * atr5)
+float riskBuyPct = 100.0 * (close - slBuy) / close
+float riskSellPct = 100.0 * (slSell - close) / close
+
+// ============================================================
+// BACKTESTED FILTERS
+// ============================================================
+bool timeOK = not useTime or (minutesFromOpen >= startMin and minutesFromOpen < endMin)
+bool riskBuyOK = riskBuyPct > 0 and (not useRisk or riskBuyPct <= maxRiskPct)
+bool riskSellOK = riskSellPct > 0 and (not useRisk or riskSellPct <= maxRiskPct)
+float gapPct = not na(dayOpen) and not na(priorClose) and priorClose > 0 ? 100.0 * (dayOpen / priorClose - 1) : na
+bool gapBuyOK = not useGap or (not na(gapPct) and gapPct < maxGapPct)
+bool gapSellOK = not useGap or (not na(gapPct) and gapPct > -maxGapPct)
+float niftyChg = not na(niftyClose) and not na(niftyDayOpen) and niftyDayOpen > 0 ? 100.0 * (niftyClose / niftyDayOpen - 1) : na
+bool niftyOK = not useNifty or (not na(niftyChg) and math.abs(niftyChg) <= maxNiftyPct)
+
+bool rvolCapOK = not useRvolCap or (not na(rvol) and rvol < maxRvol)
+bool dayLimitOK = not useDayLimits or (tradesToday < maxTradesDay and slToday < maxSLDay)
+string dayLimitWhy = dayLimitOK ? "" : "\n- Day limit reached (" + str.tostring(tradesToday) + " trades, " + str.tostring(slToday) + " SL)"
+bool buySignal = coreBuy and timeOK and riskBuyOK and gapBuyOK and niftyOK and rvolCapOK and dayLimitOK
+bool sellSignal = coreSell and timeOK and riskSellOK and gapSellOK and niftyOK and rvolCapOK and dayLimitOK
+bool buyBlocked = coreBuy and not buySignal
+bool sellBlocked = coreSell and not sellSignal
+
+f_reasons(bool tOK, bool rOK, bool gOK, bool nOK, float riskPct) =>
+    string s = ""
+    if not tOK
+        s += "\n- Time outside window"
+    if not rOK
+        s += "\n- Risk " + str.tostring(riskPct, "0.00") + "% > max"
+    if not gOK
+        s += "\n- Gap-chase (" + str.tostring(gapPct, "0.00") + "%)"
+    if not nOK
+        s += "\n- NIFTY extended (" + str.tostring(niftyChg, "0.00") + "%)"
+    if not rvolCapOK
+        s += "\n- RVOL spike " + str.tostring(rvol, "0.00") + "x >= max"
+    s
+
+string buyReasons = f_reasons(timeOK, riskBuyOK, gapBuyOK, niftyOK, riskBuyPct) + dayLimitWhy
+string sellReasons = f_reasons(timeOK, riskSellOK, gapSellOK, niftyOK, riskSellPct) + dayLimitWhy
+
+// The first core signal of each side decides the day (same as the backtest).
+if coreBuy
+    buyDone := true
+    buyDecision := buySignal ? "TAKEN " + str.format_time(time, "HH:mm", TZ) : "BLOCKED " + str.format_time(time, "HH:mm", TZ)
+if coreSell
+    sellDone := true
+    sellDecision := sellSignal ? "TAKEN " + str.format_time(time, "HH:mm", TZ) : "BLOCKED " + str.format_time(time, "HH:mm", TZ)
+
+// ============================================================
+// PRIME PRO V4 (no MASTER) - runner confirmation only
+// ============================================================
+float pRange = high - low
+float pBody = pRange > 0 ? math.abs(close - open) / pRange : 0
+float pBullLoc = pRange > 0 ? (close - low) / pRange : 0
+float pBearLoc = pRange > 0 ? (high - close) / pRange : 0
+float pPriorATR = ta.atr(14)[1]
+float pPriorRange10 = ta.sma(pRange, 10)[1]
+float pVolMA20Prev = ta.sma(volume, 20)[1]
+bool pIsOpen = minutesFromOpen == 0
+var array<float> openVols = array.new_float()
+float pOpenAvg = array.size(openVols) >= 5 ? array.avg(openVols) : na
+float pBaseVol = pIsOpen and not na(pOpenAvg) and pOpenAvg > 0 ? pOpenAvg : pVolMA20Prev
+float pRvol = volume > 0 and pBaseVol > 0 ? volume / pBaseVol : na
+if barstate.isconfirmed and pIsOpen and volume > 0
+    array.push(openVols, volume)
+    if array.size(openVols) > 20
+        array.shift(openVols)
+
+f_crossUp(float lvl) =>
+    not na(lvl) and close > lvl and close[1] <= lvl
+f_crossDn(float lvl) =>
+    not na(lvl) and close < lvl and close[1] >= lvl
+
+bool cPdh = f_crossUp(pdh)
+bool cPwh = f_crossUp(pwh)
+bool cPmh = f_crossUp(pmh)
+bool cPdl = f_crossDn(pdl)
+bool cPwl = f_crossDn(pwl)
+bool cPml = f_crossDn(pml)
+float pBuyLvl = na
+if cPdh
+    pBuyLvl := pdh
+if cPwh and (na(pBuyLvl) or pwh > pBuyLvl)
+    pBuyLvl := pwh
+if cPmh and (na(pBuyLvl) or pmh > pBuyLvl)
+    pBuyLvl := pmh
+float pSellLvl = na
+if cPdl
+    pSellLvl := pdl
+if cPwl and (na(pSellLvl) or pwl < pSellLvl)
+    pSellLvl := pwl
+if cPml and (na(pSellLvl) or pml < pSellLvl)
+    pSellLvl := pml
+
+if barstate.isconfirmed and pIsOpen
+    pOpenHigh := high
+    pOpenLow := low
+    pOpenBuyValid := close > open and not na(pdh) and close > pdh and (close - pdh) / pdh * 100 <= primeFollowGap
+    pOpenSellValid := close < open and not na(pdl) and close < pdl and (pdl - close) / pdl * 100 <= primeFollowGap
+
+bool cOpenHigh = f_crossUp(pOpenHigh)
+bool cOpenLow = f_crossDn(pOpenLow)
+bool pExpanded = pPriorRange10 > 0 and pRange >= pPriorRange10 * primeRangeMult
+bool pFollowB = minutesFromOpen > 0 and pOpenBuyValid and cOpenHigh
+bool pFollowS = minutesFromOpen > 0 and pOpenSellValid and cOpenLow
+bool pNrB = (nr4 or nr7) and cPdh
+bool pNrS = (nr4 or nr7) and cPdl
+bool pOpB = pIsOpen and not na(pBuyLvl) and pRvol >= math.max(primeRvol, primeOpenRvol)
+bool pOpS = pIsOpen and not na(pSellLvl) and pRvol >= math.max(primeRvol, primeOpenRvol)
+bool pStB = not na(pBuyLvl) and pExpanded
+bool pStS = not na(pSellLvl) and pExpanded
+f_pExt(float lvl, int dir) =>
+    not na(lvl) and pPriorATR > 0 and dir * (close - lvl) <= pPriorATR * primeMaxExt
+bool pRouteB = (pOpB and f_pExt(pBuyLvl, 1)) or (pFollowB and f_pExt(pOpenHigh, 1)) or (pNrB and f_pExt(pdh, 1)) or (pStB and f_pExt(pBuyLvl, 1))
+bool pRouteS = (pOpS and f_pExt(pSellLvl, -1)) or (pFollowS and f_pExt(pOpenLow, -1)) or (pNrS and f_pExt(pdl, -1)) or (pStS and f_pExt(pSellLvl, -1))
+float pRiskB = close > 0 ? (close - low) / close * 100 : na
+float pRiskS = close > 0 ? (high - close) / close * 100 : na
+bool primeBuy = usePrime and correctChart and barstate.isconfirmed and minutesFromOpen >= 0 and minutesFromOpen + 5 <= primeEndMin and not primeBuyToday and close > open and pBody >= primeBody and pBullLoc >= primeCloseLoc and not na(pRvol) and pRvol >= primeRvol and close > ema20 and pRiskB > 0 and pRiskB <= primeMaxRisk and pRouteB
+bool primeSellAny = usePrime and correctChart and barstate.isconfirmed and minutesFromOpen >= 0 and minutesFromOpen + 5 <= primeEndMin and not primeSellSeen and close < open and pBody >= primeBody and pBearLoc >= primeCloseLoc and not na(pRvol) and pRvol >= primeRvol and close < ema20 and pRiskS > 0 and pRiskS <= primeMaxRisk and pRouteS
+if primeBuy
+    primeBuyToday := true
+bool primeSell = primeSellAny and primeSellConfirm
+if primeSellAny
+    primeSellSeen := true
+if primeSell
+    primeSellToday := true
+
+// ============================================================
+// RES WATCH (pivot resistance + OBV) - marker only, not a trade
+// ============================================================
+float obvMA = ta.sma(obv, obvMaLength)
+float obvSwingHigh = ta.highest(obv[1], obvSwingLookback)
+bool obvRisingN = true
+for i = 0 to obvRisingBars - 1
+    obvRisingN := obvRisingN and not na(obv[i]) and not na(obv[i + 1]) and obv[i] > obv[i + 1]
+bool obvStrong = not na(obvMA) and obv > obvMA and obvRisingN and not na(obvSwingHigh) and obv > obvSwingHigh
+float pivRaw = ta.pivothigh(high, pivotLeft, pivotRight)
+var float pivRes = na
+if not na(pivRaw)
+    pivRes := pivRaw
+float pivBreakLevel = not na(pivRes) ? pivRes * (1.0 + breakoutBufferPct / 100.0) : na
+float currentRange = math.max(high - low, syminfo.mintick)
+bool resStrongBull = close > open and math.abs(close - open) / currentRange * 100.0 >= minimumBodyPct
+bool pivBreakout = not na(pivBreakLevel) and close > pivBreakLevel and close[1] <= pivBreakLevel
+bool resWatch = showResWatch and correctChart and barstate.isconfirmed and minutesFromOpen >= 0 and minutesFromOpen < resEndMin and pivBreakout and not na(rvol) and rvol >= finalRvolMin and resStrongBull and obvStrong
+
+// ============================================================
+// S1 SETUP (from Prime Technical Master) - independent module
+// starred master breakout -> next-bar structure (inside / HH / LL) -> later close beyond trigger
+// Brahmos filters are NOT applied to S1. S1 is not part of the backtest.
+// ============================================================
+f_priorAth() =>
+    var float running = na
+    float prior = running
+    running := na(running) ? high : math.max(running, high)
+    prior
+f_priorAtl() =>
+    var float running = na
+    float prior = running
+    running := na(running) ? low : math.min(running, low)
+    prior
+[s1High52, s1Low52, s1Ath, s1Atl] = request.security(syminfo.tickerid, "D", [ta.highest(high, 252)[1], ta.lowest(low, 252)[1], f_priorAth(), f_priorAtl()], lookahead=barmerge.lookahead_on)
+
+float s1AvgVol = ta.sma(volume, s1VolumeLength)
+float s1Rvol = not na(s1AvgVol) and s1AvgVol > 0 ? volume / s1AvgVol : na
+int s1Stars = na(s1Rvol) ? 0 : s1Rvol >= 6.5 ? 3 : s1Rvol >= 4 ? 2 : s1Rvol >= 2 ? 1 : 0
+bool s1Inside = high <= high[1] and low >= low[1]
+bool s1HigherHigh = high > high[1] and low >= low[1]
+bool s1LowerLow = low < low[1] and high <= high[1]
+bool s1UpBreak = (s1UseYesterday and not na(pdh) and close > pdh and close[1] <= pdh) or (s1Use52 and not na(s1High52) and close > s1High52 and close[1] <= s1High52) or (s1UseAllTime and not na(s1Ath) and close > s1Ath and close[1] <= s1Ath)
+bool s1DownBreak = (s1UseYesterday and not na(pdl) and close < pdl and close[1] >= pdl) or (s1Use52 and not na(s1Low52) and close < s1Low52 and close[1] >= s1Low52) or (s1UseAllTime and not na(s1Atl) and close < s1Atl and close[1] >= s1Atl)
+bool s1GapDown = not na(dayOpen) and not na(priorClose) and dayOpen < priorClose
+
+var int tDirToday = 0
+var bool bActiveNow = false
+var int bDirNow = 0
+var int s1Side = 0
+var int s1ReadyBar = na
+var float s1Trigger = na
+var float s1Stop = na
+var bool s1RetestedYL = false
+var int s1PendStars = 0
+var bool s1BuyToday = false
+var bool s1SellToday = false
+var string s1Last = "-"
+if newDay
+    tDirToday := 0
+    s1Side := 0
+    s1ReadyBar := na
+    s1RetestedYL := false
+    s1BuyToday := false
+    s1SellToday := false
+    s1Last := "-"
+
+bool s1Buy = false
+bool s1Sell = false
+bool s1MasterBuy = false
+bool s1MasterSell = false
+float s1EntryStop = na
+int s1EntryStars = 0
+if correctChart and barstate.isconfirmed and enableS1
+    if s1GapDown and high >= pdl
+        s1RetestedYL := true
+    bool s1RetestReject = s1GapDown and s1RetestedYL and high >= pdl and close < pdl
+    s1MasterBuy := close > open and s1Stars >= s1MinimumStars and s1UpBreak
+    s1MasterSell := close < open and s1Stars >= s1MinimumStars and (not s1GapRetest or not s1GapDown or s1RetestedYL) and (s1DownBreak or (s1UseYesterday and s1RetestReject))
+    if s1Side != 0 and bar_index > s1ReadyBar
+        bool s1Stopped = s1Side == 1 ? low <= s1Stop : high >= s1Stop
+        if s1Stopped
+            s1Side := 0
+        else if s1Side == 1 and close > s1Trigger
+            s1Buy := true
+            s1EntryStop := s1Stop
+            s1EntryStars := s1PendStars
+            s1Side := 0
+        else if s1Side == -1 and close < s1Trigger
+            s1Sell := true
+            s1EntryStop := s1Stop
+            s1EntryStars := s1PendStars
+            s1Side := 0
+    if not newDay and s1MasterBuy[1] and (s1Inside or s1HigherHigh)
+        s1Side := 1
+        s1PendStars := s1Stars[1]
+        s1ReadyBar := bar_index
+        s1Trigger := s1Inside ? high[1] : high
+        s1Stop := low
+    else if not newDay and s1MasterSell[1] and ((s1Inside and (not s1RedInsideSell or close < open)) or s1LowerLow)
+        s1Side := -1
+        s1PendStars := s1Stars[1]
+        s1ReadyBar := bar_index
+        s1Trigger := s1Inside ? low[1] : low
+        s1Stop := high
+
+// ---- S1 backtested filters ----
+int s1DirNow = s1Buy ? 1 : s1Sell ? -1 : 0
+float s1StockChg = not na(priorClose) and priorClose > 0 ? 100.0 * (close / priorClose - 1) : na
+float s1Rs = s1DirNow * (s1StockChg - niftyChg)
+bool s1GapOK = na(gapPct) or s1DirNow * gapPct < s1MaxGap
+bool s1TimeOK = minutesFromOpen < s1EndMin
+bool s1StarsOK = s1EntryStars >= s1FilterStars
+bool s1NiftyAligned = not na(niftyChg) and not na(niftyEma) and (s1DirNow == 1 ? (niftyClose > niftyEma and niftyChg >= -s1NiftyAgainst) : (niftyClose < niftyEma and niftyChg <= s1NiftyAgainst))
+bool s1RsOK = s1RsOverride and not na(s1Rs) and s1Rs >= s1RsMin
+bool s1NiftyOK = not s1UseNifty or s1NiftyAligned or s1RsOK
+bool s1Pass = not s1UseFilters or (s1GapOK and s1TimeOK and s1StarsOK and s1NiftyOK)
+bool s1Overlap = bActiveNow and bDirNow == s1DirNow and s1DirNow != 0
+bool s1Allowed = s1Pass and (dayLimitOK or s1Overlap)
+bool s1BuyOK = s1Buy and s1Allowed
+bool s1SellOK = s1Sell and s1Allowed
+string s1Why = ""
+if (s1Buy or s1Sell) and not s1Allowed
+    s1Why += dayLimitWhy
+    s1Why += not s1GapOK ? "\n- Gap-chase (" + str.tostring(gapPct, "0.00") + "%)" : ""
+    s1Why += not s1TimeOK ? "\n- After S1 time limit" : ""
+    s1Why += not s1StarsOK ? "\n- Master only " + str.tostring(s1EntryStars) + " star(s)" : ""
+    s1Why += not s1NiftyOK ? "\n- NIFTY against (" + str.tostring(niftyChg, "0.00") + "%), RS " + str.tostring(s1Rs, "0.00") + "%" : ""
+if showBlocked and (s1Buy or s1Sell) and not s1Allowed
+    label.new(bar_index, s1Buy ? low : high, "S1", style=s1Buy ? label.style_label_up : label.style_label_down, color=color.new(color.gray, 40), textcolor=color.white, size=size.tiny, tooltip="S1 " + (s1Buy ? "BUY" : "SELL") + " FILTERED" + s1Why)
+
+// ---- S1 trade tracking (reference only) ----
+var int s1TDir = 0
+var float s1TEntry = na
+var float s1TSL = na
+var float s1TT1 = na
+var float s1TT2 = na
+var int s1TBar = na
+var bool s1TActive = false
+var bool s1TT1Hit = false
+var string s1TStatus = "-"
+bool s1T1Event = false
+bool s1T2Event = false
+bool s1StopEvent = false
+bool s1Half = s1ExitMode == "50% T1 + rest T2"
+if newDay
+    s1TDir := 0
+    s1TActive := false
+    s1TT1Hit := false
+    s1TStatus := "-"
+if barstate.isconfirmed and s1TActive and bar_index > s1TBar
+    float s1StopNow = s1TT1Hit and s1Half ? s1TEntry : s1TSL
+    bool s1StopTouch = s1TDir == 1 ? low <= s1StopNow : high >= s1StopNow
+    if s1StopTouch
+        s1TActive := false
+        if s1TT1Hit and s1Half
+            s1TStatus := "S1 exit at entry after T1 (+0.5R)"
+        else
+            s1StopEvent := true
+            slToday += 1
+            s1TStatus := "S1 SL HIT (-1R)"
+    else
+        if not s1TT1Hit and (s1TDir == 1 ? high >= s1TT1 : low <= s1TT1)
+            s1TT1Hit := true
+            s1T1Event := true
+            s1TStatus := s1Half ? "S1 T1 HIT: book 50%, SL -> entry" : "S1 T1 passed: hold full qty to T2"
+        if s1TDir == 1 ? high >= s1TT2 : low <= s1TT2
+            s1T2Event := true
+            s1TActive := false
+            s1TStatus := "S1 T2 HIT (" + (s1Half ? "+1.5R" : "+2R") + ")"
+    if s1TActive and minutesFromOpen >= squareOffMin
+        s1TActive := false
+        s1TStatus := "S1 SQUARE-OFF 15:15"
+
+if s1BuyOK
+    s1BuyToday := true
+if s1SellOK
+    s1SellToday := true
+if (s1BuyOK or s1SellOK) and s1Overlap
+    s1Last := (s1Buy ? "BUY " : "SELL ") + str.format_time(time_close, "HH:mm", TZ) + " | confirms Brahmos (no 2nd trade)"
+    label.new(bar_index, s1Buy ? low : high, "S1 +", style=s1Buy ? label.style_label_up : label.style_label_down, color=color.new(s1Buy ? color.rgb(41, 98, 255) : color.rgb(255, 109, 0), 30), textcolor=color.white, size=size.tiny, tooltip="S1 " + (s1Buy ? "BUY" : "SELL") + " agrees with the open Brahmos trade.\nSame stock, same direction: do NOT add a second position.\nHold the Brahmos runner to T2.")
+if (s1BuyOK or s1SellOK) and not s1Overlap
+    int s1Dir = s1Buy ? 1 : -1
+    float s1Risk = math.abs(close - s1EntryStop)
+    float s1T1 = close + s1Dir * s1Risk * t1R
+    float s1T2 = close + s1Dir * s1Risk * t2R
+    bool brahmosSame = s1Buy ? (tDirToday == 1) : (tDirToday == -1)
+    s1TDir := s1Dir
+    s1TEntry := close
+    s1TSL := s1EntryStop
+    s1TT1 := s1T1
+    s1TT2 := s1T2
+    s1TBar := bar_index
+    s1TActive := true
+    s1TT1Hit := false
+    s1TStatus := "S1 ACTIVE"
+    tradesToday += 1
+    float s1Qty = f_qty(s1Risk)
+    s1Last := (s1Buy ? "BUY " : "SELL ") + str.format_time(time_close, "HH:mm", TZ) + ((s1Buy ? primeBuyToday : primeSellSeen) ? " | A+ PRIME" : "") + (brahmosSame ? " | Brahmos agreed" : "")
+    string s1Txt = "S1 " + (s1Buy ? "BUY" : "SELL")
+    s1Txt += "\nEntry " + str.tostring(close, format.mintick) + " | SL " + str.tostring(s1EntryStop, format.mintick) + " (" + str.tostring(100.0 * s1Risk / close, "0.00") + "%)"
+    s1Txt += "\nT1 " + str.tostring(s1T1, format.mintick) + " | T2 " + str.tostring(s1T2, format.mintick)
+    s1Txt += "\nMaster " + str.tostring(s1EntryStars) + " star | RS vs NIFTY " + str.tostring(s1Rs, "0.0") + "%"
+    bool s1PrimeAgreed = s1Buy ? primeBuyToday : primeSellSeen
+    s1Txt += s1PrimeAgreed ? "\nA+ : PRIME agreed earlier today" : ""
+    s1Txt += s1Half ? "\nPlan: 50% at T1, SL -> entry, rest T2" : "\nPlan: FULL qty to T2 (2R), no partial"
+    s1Txt += na(s1Qty) ? "" : "\nQty " + str.tostring(s1Qty) + " (risk Rs " + str.tostring(riskRs, "#") + ")"
+    s1Txt += brahmosSame ? "\nBrahmos also " + (s1Buy ? "BUY" : "SELL") + " today" : ""
+    color s1Ink = s1Buy ? color.rgb(41, 98, 255) : color.rgb(255, 109, 0)
+    string s1Short = "S1 " + (s1Buy ? "BUY" : "SELL") + (s1PrimeAgreed ? " A+" : "") + "\nE " + str.tostring(close, format.mintick) + " | SL " + str.tostring(s1EntryStop, format.mintick) + "\nT2 " + str.tostring(s1T2, format.mintick) + (na(s1Qty) ? "" : " | Qty " + str.tostring(s1Qty))
+    float s1Y = s1Buy ? low - nz(atr5, high - low) * 3 : high + nz(atr5, high - low) * 3
+    label.new(bar_index, compactLabels ? s1Y : (s1Buy ? low : high), compactLabels ? s1Short : s1Txt, style=s1Buy ? label.style_label_up : label.style_label_down, color=s1Ink, textcolor=color.white, size=size.small, tooltip=s1Txt + "\n\nS1 = starred master -> inside/HH/LL -> close beyond trigger. Backtested S1 filters applied (group 8).")
+    if showS1Lines
+        line.new(bar_index, s1EntryStop, bar_index + 12, s1EntryStop, color=color.red, style=line.style_dotted)
+        line.new(bar_index, s1T1, bar_index + 12, s1T1, color=s1Ink, style=line.style_dotted)
+        line.new(bar_index, s1T2, bar_index + 12, s1T2, color=s1Ink, style=line.style_dotted)
+    alert(syminfo.ticker + " " + s1Txt, alert.freq_once_per_bar_close)
+
+plot(showS1Trigger and enableS1 and s1Side != 0 ? s1Trigger : na, "S1 pending trigger", color.yellow, linewidth=2, style=plot.style_linebr)
+plot(showS1Trigger and enableS1 and s1Side != 0 ? s1Stop : na, "S1 pending stop", color.red, style=plot.style_linebr)
+
+// ============================================================
+// TRADE PLAN TRACKING (reference only; not orders or fills)
+// ============================================================
+var int tDir = 0
+var float tEntry = na
+var float tSL = na
+var float tT1 = na
+var float tT2 = na
+var int tBar = na
+var bool tActive = false
+var bool tT1Hit = false
+var bool tRunner = false
+var string tStatus = "NO TRADE TODAY"
+var string lastSetup = "-"
+
+bool t1Event = false
+bool t2Event = false
+bool stopEvent = false
+bool beEvent = false
+
+if newDay
+    tDir := 0
+    tActive := false
+    tT1Hit := false
+    tRunner := false
+    tStatus := "NO TRADE TODAY"
+    lastSetup := "-"
+
+// Manage the open reference first (from the candle after entry).
+if barstate.isconfirmed and tActive and bar_index > tBar
+    float stopNow = tT1Hit ? tEntry : tSL
+    bool stopTouch = tDir == 1 ? low <= stopNow : high >= stopNow
+    bool t1Touch = tDir == 1 ? high >= tT1 : low <= tT1
+    bool t2Touch = tDir == 1 ? high >= tT2 : low <= tT2
+    if stopTouch
+        tActive := false
+        if tT1Hit
+            beEvent := true
+            tStatus := "EXIT at entry after T1 (+" + str.tostring(t1R * 0.5, "0.0#") + "R)"
+        else
+            stopEvent := true
+            slToday += 1
+            tStatus := "SL HIT (-1R)"
+    else
+        if not tT1Hit and t1Touch
+            tT1Hit := true
+            t1Event := true
+            tStatus := "T1 HIT: book 50%, SL -> entry"
+        if tT1Hit and t2Touch
+            t2Event := true
+            tActive := false
+            tStatus := "T2 HIT (+" + str.tostring(t1R * 0.5 + t2R * 0.5, "0.0#") + "R)"
+    if tActive and minutesFromOpen >= squareOffMin
+        tActive := false
+        tStatus := "SQUARE-OFF 15:15"
+    if tActive and ((tDir == 1 and primeBuy) or (tDir == -1 and primeSell)) and not tRunner
+        tRunner := true
+        tStatus += " | PRIME agreed: hold runner"
+
+if buySignal or sellSignal
+    tDir := buySignal ? 1 : -1
+    tDirToday := tDir
+    tEntry := close
+    tSL := buySignal ? slBuy : slSell
+    float risk = math.abs(tEntry - tSL)
+    tT1 := tEntry + tDir * risk * t1R
+    tT2 := tEntry + tDir * risk * t2R
+    tBar := bar_index
+    tActive := true
+    tT1Hit := false
+    tRunner := tDir == 1 ? primeBuyToday : primeSellToday
+    tStatus := "ACTIVE" + (tRunner ? " | PRIME agreed: hold runner" : "")
+    tradesToday += 1
+    string side = buySignal ? "BUY" : "SELL"
+    string route = buySignal ? (buyArmedBreakout ? "PDH BREAKOUT" : "BASE") : (sellArmedGap ? "GAP" : "BASE")
+    lastSetup := side + " | " + route + " | " + str.format_time(time_close, "HH:mm", TZ)
+    float sc = buySignal ? buyScore : sellScore
+    float rp = buySignal ? riskBuyPct : riskSellPct
+    string txt = "BRAHMOS " + side + " (" + route + ")"
+    txt += "\nRVOL " + str.tostring(rvol, "0.00") + "x | Score " + str.tostring(math.round(sc))
+    txt += "\nEntry " + str.tostring(tEntry, format.mintick) + " | SL " + str.tostring(tSL, format.mintick) + " (" + str.tostring(rp, "0.00") + "%)"
+    txt += "\nT1 " + str.tostring(tT1, format.mintick) + " (50%) | T2 " + str.tostring(tT2, format.mintick)
+    float bQty = f_qty(risk)
+    txt += na(bQty) ? "" : "\nQty " + str.tostring(bQty) + " (risk Rs " + str.tostring(riskRs, "#") + ")"
+    txt += tRunner ? "\nRUNNER: PRIME agreed -> hold to T2" : "\nPRIME not yet -> after T1 trail at entry"
+    txt += (buySignal ? s1BuyToday : s1SellToday) ? "\nS1 also " + side + " today" : ""
+    string tip = "Gap " + str.tostring(gapPct, "0.00") + "% | NIFTY " + str.tostring(niftyChg, "0.00") + "% | NIFTY " + (niftyClose > niftyEma ? "above" : "below") + " EMA20\nPlan: book 50% at T1, move SL to entry, rest at T2 or 15:15."
+    color ink = buySignal ? color.rgb(0, 155, 117) : color.rgb(215, 62, 83)
+    string shortTxt = "BRAHMOS " + side + (tRunner ? " +P" : "") + "\nE " + str.tostring(tEntry, format.mintick) + " | SL " + str.tostring(tSL, format.mintick) + "\nT1 " + str.tostring(tT1, format.mintick) + " | T2 " + str.tostring(tT2, format.mintick) + (na(bQty) ? "" : "\nQty " + str.tostring(bQty))
+    label.new(bar_index, buySignal ? low : high, compactLabels ? shortTxt : txt, style=buySignal ? label.style_label_up : label.style_label_down, color=ink, textcolor=color.white, size=size.small, tooltip=compactLabels ? txt + "\n" + tip : tip)
+    if showTradeLines
+        line.new(bar_index, tEntry, bar_index + 15, tEntry, color=color.gray, style=line.style_dotted)
+        line.new(bar_index, tSL, bar_index + 15, tSL, color=color.red, width=2)
+        line.new(bar_index, tT1, bar_index + 15, tT1, color=color.green, style=line.style_dashed)
+        line.new(bar_index, tT2, bar_index + 15, tT2, color=color.lime, style=line.style_dashed)
+    alert(syminfo.ticker + " " + txt, alert.freq_once_per_bar_close)
+
+bActiveNow := tActive
+bDirNow := tDir
+
+if showBlocked and buyBlocked
+    label.new(bar_index, high, "", style=label.style_xcross, color=color.gray, size=size.tiny, tooltip="Brahmos BUY BLOCKED" + buyReasons)
+if showBlocked and sellBlocked
+    label.new(bar_index, low, "", style=label.style_xcross, color=color.gray, size=size.tiny, tooltip="Brahmos SELL BLOCKED" + sellReasons)
+
+// ============================================================
+// STATUS PANEL
+// ============================================================
+var table panel = table.new(position.top_right, 2, 13, bgcolor=color.new(color.black, 15), border_width=1)
+f_cell(int c, int r, string txt, color col) =>
+    table.cell(panel, c, r, txt, text_color=col, text_size=size.small, text_halign=text.align_left)
+
+if showStatus and barstate.islast
+    string armTxt = not na(buyArmedBar) ? "BUY armed" : not na(sellArmedBar) ? "SELL armed" : "Not armed"
+    f_cell(0, 0, "BRAHMOS FINAL", color.aqua)
+    f_cell(1, 0, correctChart ? syminfo.ticker + " | 5m" : "USE NSE 5m STANDARD CHART", correctChart ? color.white : color.red)
+    f_cell(0, 1, "Setup", color.silver)
+    f_cell(1, 1, armTxt + " | BUY " + buyDecision + " | SELL " + sellDecision, color.white)
+    f_cell(0, 2, "Time window", color.silver)
+    f_cell(1, 2, timeOK ? "OK" : "Outside", timeOK ? color.lime : color.orange)
+    f_cell(0, 3, "RVOL / score", color.silver)
+    f_cell(1, 3, (na(rvol) ? "n/a" : str.tostring(rvol, "0.00") + "x") + " | BUY " + str.tostring(math.round(buyScore)) + " | SELL " + str.tostring(math.round(sellScore)), color.white)
+    f_cell(0, 4, "Day gap", color.silver)
+    f_cell(1, 4, na(gapPct) ? "n/a" : str.tostring(gapPct, "0.00") + "%", color.white)
+    f_cell(0, 5, "NIFTY from open", color.silver)
+    f_cell(1, 5, na(niftyChg) ? "n/a" : str.tostring(niftyChg, "0.00") + "%" + (niftyOK ? "  OK" : "  EXTENDED"), niftyOK ? color.lime : color.orange)
+    f_cell(0, 6, "PRIME today", color.silver)
+    f_cell(1, 6, primeBuyToday ? "BUY agreed" : primeSellToday ? "SELL agreed" : "none", color.white)
+    f_cell(0, 7, "Last signal", color.silver)
+    f_cell(1, 7, lastSetup, tDir == 1 ? color.lime : tDir == -1 ? color.red : color.white)
+    f_cell(0, 8, "Trade status", color.silver)
+    f_cell(1, 8, tStatus, color.yellow)
+    f_cell(0, 9, "Entry / SL / T1 / T2", color.silver)
+    f_cell(0, 11, "S1 trade", color.silver)
+    f_cell(1, 11, s1TStatus, color.yellow)
+    f_cell(0, 12, "Day limits", color.silver)
+    f_cell(1, 12, "Trades " + str.tostring(tradesToday) + "/" + str.tostring(maxTradesDay) + " | SL " + str.tostring(slToday) + "/" + str.tostring(maxSLDay) + (dayLimitOK ? "" : "  STOP"), dayLimitOK ? color.white : color.red)
+    f_cell(0, 10, "S1 today", color.silver)
+    f_cell(1, 10, enableS1 ? s1Last : "off", s1BuyToday ? color.rgb(41, 98, 255) : s1SellToday ? color.rgb(255, 109, 0) : color.white)
+    f_cell(1, 9, tDir == 0 ? "-" : str.tostring(tEntry, format.mintick) + " / " + str.tostring(tSL, format.mintick) + " / " + str.tostring(tT1, format.mintick) + " / " + str.tostring(tT2, format.mintick), color.white)
+
+// ============================================================
+// PLOTS
+// ============================================================
+plotshape(showArmed and openingBuy, title="BUY armed", style=shape.triangleup, location=location.belowbar, color=color.new(color.lime, 30), size=size.tiny, text="B")
+plotshape(showArmed and openingSell, title="SELL armed", style=shape.triangledown, location=location.abovebar, color=color.new(color.red, 30), size=size.tiny, text="S")
+plotshape(showPrimeMarks and primeBuy, title="PRIME BUY (runner confirm)", style=shape.diamond, location=location.belowbar, color=color.teal, size=size.tiny, text="P")
+plotshape(showPrimeMarks and primeSell, title="PRIME SELL (runner confirm)", style=shape.diamond, location=location.abovebar, color=color.maroon, size=size.tiny, text="P")
+plotshape(resWatch, title="RES WATCH", style=shape.circle, location=location.belowbar, color=color.orange, size=size.tiny, text="RES")
+plotshape(t1Event, title="T1 hit", style=shape.flag, location=location.abovebar, color=color.green, size=size.tiny, text="T1")
+plotshape(t2Event, title="T2 hit", style=shape.flag, location=location.abovebar, color=color.lime, size=size.tiny, text="T2")
+plotshape(stopEvent, title="SL hit", style=shape.xcross, location=location.abovebar, color=color.red, size=size.tiny, text="SL")
+plotshape(beEvent, title="Exit at entry", style=shape.square, location=location.abovebar, color=color.gray, size=size.tiny, text="BE")
+plotshape(s1T2Event, title="S1 T2 hit", style=shape.flag, location=location.abovebar, color=color.rgb(41, 98, 255), size=size.tiny, text="S1 T2")
+plotshape(s1StopEvent, title="S1 SL hit", style=shape.xcross, location=location.abovebar, color=color.rgb(255, 109, 0), size=size.tiny, text="S1 SL")
+barcolor(buySignal or sellSignal ? color.yellow : na, title="Signal candle")
+plot(showBase ? buyBase : na, "Daily BUY base high", color=color.yellow, style=plot.style_linebr, linewidth=2)
+plot(showBase ? sellBase : na, "Daily SELL base low", color=color.orange, style=plot.style_linebr, linewidth=2)
+plot(showPriorLevels ? pdh : na, "PDH", color=color.blue, style=plot.style_linebr)
+plot(showPriorLevels ? pdl : na, "PDL", color=color.purple, style=plot.style_linebr)
+plot(rvol, "RVOL", color=color.new(color.blue, 100), display=display.data_window)
+plot(niftyChg, "NIFTY % from open", color=color.new(color.gray, 100), display=display.data_window)
+plot(gapPct, "Day gap %", color=color.new(color.gray, 100), display=display.data_window)
+
+// ============================================================
+// ALERTS
+// ============================================================
+alertcondition(buySignal, "BRAHMOS FINAL BUY", "BRAHMOS FINAL BUY | {{ticker}} | close {{close}} | see label for SL / T1 / T2")
+alertcondition(sellSignal, "BRAHMOS FINAL SELL", "BRAHMOS FINAL SELL | {{ticker}} | close {{close}} | see label for SL / T1 / T2")
+alertcondition(openingBuy, "BRAHMOS BUY armed", "BRAHMOS BUY armed on {{ticker}} at {{close}}")
+alertcondition(openingSell, "BRAHMOS SELL armed", "BRAHMOS SELL armed on {{ticker}} at {{close}}")
+alertcondition(t1Event, "T1 HIT - book 50%", "T1 hit on {{ticker}}: book 50%, move SL to entry")
+alertcondition(s1BuyOK, "S1 BUY", "S1 BUY | {{ticker}} | close {{close}} | see label for SL / T1 / T2")
+alertcondition(s1SellOK, "S1 SELL", "S1 SELL | {{ticker}} | close {{close}} | see label for SL / T1 / T2")
+alertcondition(s1T2Event, "S1 T2 HIT", "S1 T2 hit on {{ticker}}")
+alertcondition(resWatch, "RES WATCH", "RES WATCH (not a signal) on {{ticker}} at {{close}}")

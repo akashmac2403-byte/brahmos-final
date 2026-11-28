@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: brahmos-final-upstox-scanner
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: UPSTOX_ACCESS_TOKEN
+        sync: false
